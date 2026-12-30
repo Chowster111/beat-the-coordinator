@@ -1,0 +1,10 @@
+numpy
+lightgbm
+opencv-python-headless
+onnxruntime
+mss>=10.2
+PySide6
+soundcard
+sherpa-onnx>=2.0
+anthropic
+pyobjc-framework-Cocoa; sys_platform == "darwin"

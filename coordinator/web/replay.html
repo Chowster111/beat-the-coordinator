@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Beat the coordinator</title>
+    <meta
+      name="claude:search"
+      content="A football play-calling dashboard that replays a finished NFL game one snap at a time. Before each play it shows the call a model expects and the call it rates as worth the most points, with player usage and absences. Looks like a coordinator's laminated call sheet with yellow and blue highlighter. Also known as a play prediction or fourth down tool."
+    />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Archivo+Narrow:wght@600;700&family=Archivo:wght@400;500;600&display=swap"
+    />
+    <link rel="stylesheet" href="replay.css" />
+  </head>
+  <body>
+    <main>
+      <section class="top band">
+        <div class="in"><strong id="sc">Loading the replay…</strong><span id="tally"></span></div>
+      </section>
+      <section class="band">
+        <div class="in">
+          <h1 id="sit">Beat the coordinator</h1>
+          <p class="s" id="ctx"></p>
+          <div class="call">
+            <div class="p">Predicted call<b id="pc"></b><span id="pp"></span></div>
+            <div class="o">Optimal call<b id="oc"></b><span id="op"></span></div>
+          </div>
+          <div class="ctl">
+            <button id="prev" aria-label="Previous play">Back</button><button id="play">Play</button
+            ><button id="next">Next snap</button
+            ><input type="range" id="pos" min="0" value="0" aria-label="Play in game" />
+          </div>
+          <div id="res" aria-live="polite"></div>
+          <h2 id="simh">Run the play</h2>
+          <p class="s">
+            Results are drawn from the 300 most similar real plays from 2022 to 2025. The movement
+            and lineups are an illustration, not tracked motion.
+          </p>
+          <div class="ctl" id="opts" role="group" aria-label="Call to simulate"></div>
+          <canvas id="fld" role="img" aria-label="Field with 22 players"></canvas>
+          <div class="ctl">
+            <button id="go">Run it</button
+            ><span
+              id="cams"
+              role="group"
+              aria-label="Camera"
+              style="display: flex; flex-wrap: wrap; gap: 4px"
+              ><button data-v="back" aria-pressed="true">Behind</button
+              ><button data-v="side">Sideline</button><button data-v="top">Above</button
+              ><button data-v="low">Field level</button></span
+            ><b id="simt" aria-live="polite"></b>
+          </div>
+          <div class="st" id="sims"></div>
+          <p id="bad"></p>
+          <h2>Who is on whom</h2>
+          <p class="s">
+            Set the coverage you see and each matchup updates, along with the field. This replay
+            starts from an assumed alignment.
+          </p>
+          <div class="ctl" id="cov" role="group" aria-label="Coverage">
+            <button data-m="1">Man</button><button data-m="0">Zone</button><b id="best"></b>
+          </div>
+          <div class="scroll"><table id="gt"></table></div>
+          <h2>Every call</h2>
+          <div class="sheet" id="sheet"></div>
+          <p class="s" id="warn"></p>
+        </div>
+      </section>
+      <section class="band line">
+        <div class="in">
+          <h2 id="ph"></h2>
+          <p>
+            Usage over weeks 10 to 15, among players active for this game. Points are expected
+            points added per target or carry.
+          </p>
+          <div class="two">
+            <div>
+              <h3>Who gets the ball through the air</h3>
+              <table id="rec"></table>
+            </div>
+            <div>
+              <h3>Who carries it</h3>
+              <table id="run"></table>
+              <h3 style="margin-top: 22px">Regulars missing</h3>
+              <p id="out"></p>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="band line">
+        <div class="in">
+          <h2>How it did on the whole 2026 season</h2>
+          <div class="st">
+            <div><b>73%</b>Run or pass predicted correctly</div>
+            <div><b>56%</b>Exact call predicted, out of seven</div>
+            <div><b>77%</b>Run or pass, once the formation is visible</div>
+            <div><b>+0.07</b>Estimated points per play from the optimal call</div>
+          </div>
+          <div class="two">
+            <p>
+              The models learned from 2022 to 2025 and never saw 2026. The formation figure uses
+              charted shotgun, box count, backfield and motion, which is what a video reader would
+              supply. This replay doesn't use it.
+            </p>
+            <p>
+              Treat the optimal call as a lean. It suggests play-action on about half of all snaps,
+              and defenses would adjust if a team really did that. The points figure is an estimate
+              with a margin of about 0.03 either way. Team strength and injuries are included, but
+              they didn't make it more accurate in this test. Matchup edges are small, because a
+              defender's yards allowed barely repeats from year to year. They don't feed the optimal
+              call.
+            </p>
+          </div>
+          <p class="s">
+            Data:
+            <a href="https://github.com/nflverse/nflverse-data" style="color: inherit">nflverse</a>
+            play-by-play, rosters, injuries and snap counts, with FTN charting. Player body from
+            <a href="http://www.makehumancommunity.org" style="color: inherit">MakeHuman</a> (CC0).
+            Running, throwing and catching motion from
+            <a href="http://mocap.cs.cmu.edu" style="color: inherit">mocap.cs.cmu.edu</a>, created
+            with funding from NSF EIA-0196217.
+          </p>
+        </div>
+      </section>
+    </main>
+    <script src="three.min.js"></script>
+    <script src="players.js"></script>
+    <script src="field.js"></script>
+    <script src="replay.js"></script>
+  </body>
+</html>

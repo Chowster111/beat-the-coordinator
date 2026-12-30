@@ -1,3 +1,0 @@
-numpy
-lightgbm
-# optional: sherpa-onnx (listening), anthropic (reading frames)
