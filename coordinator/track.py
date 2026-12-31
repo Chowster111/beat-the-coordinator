@@ -127,6 +127,7 @@ class PlayerTracker:
         self._gray: Optional[np.ndarray] = None
         self._time: Optional[float] = None
         self._next_id = 1
+        self._teams: Optional[np.ndarray] = None  # the two jersey colors
         self.scene_cut = False
 
     def reset(self) -> None:
@@ -222,23 +223,61 @@ class PlayerTracker:
             left, right = int(x1 + 0.3 * w), int(x1 + 0.7 * w)
             patch = frame[max(top, 0) : bottom, max(left, 0) : right]
             if patch.size:
-                color = np.median(patch.reshape(-1, 3), axis=0)
+                pixels = patch.reshape(-1, 3).astype(int)
+                blue, green, red = pixels.T
+                cloth = pixels[~((green > blue + 12) & (green > red + 8))]  # not grass
+                if len(cloth) > 0.2 * len(pixels):
+                    pixels = cloth
+                color = np.median(pixels, axis=0)
                 t.color = color if t.color is None else 0.9 * t.color + 0.1 * color
         known = [t for t in live if t.color is not None]
         if len(known) < 8:
             return
-        colors = np.array([t.color for t in known])
+        # White numbers wash a jersey out, so judge mostly by tint and less by brightness.
+        blue, green, red = np.array([t.color for t in known]).T
+        light = (blue + green + red) / 3
+        colors = np.c_[0.6 * light, 1.5 * (blue - green), 1.5 * (red - green)]
+        # Two-color clustering from a few starting pairs. A couple of odd ones out, such as an
+        # official, must not end up as a team of their own.
         spread = np.linalg.norm(colors[:, None] - colors[None], axis=2)
-        centers = colors[list(np.unravel_index(spread.argmax(), spread.shape))]
-        for _ in range(6):
-            group = np.linalg.norm(colors[:, None] - centers[None], axis=2).argmin(1)
-            centers = np.array(
-                [colors[group == k].mean(0) if (group == k).any() else centers[k] for k in (0, 1)]
-            )
-        if centers[0].sum() < centers[1].sum():  # group 0 is always the lighter jersey
-            group = 1 - group
+        pairs = [np.unravel_index(k, spread.shape) for k in spread.ravel().argsort()[::-1][:120:10]]
+        best = None
+        for pair in pairs:
+            centers = colors[list(pair)]
+            for _ in range(4):
+                group = np.linalg.norm(colors[:, None] - centers[None], axis=2).argmin(1)
+                if not 0 < group.sum() < len(group):
+                    break
+                centers = np.array([colors[group == k].mean(0) for k in (0, 1)])
+            smaller = min(group.sum(), len(group) - group.sum()) / len(group)
+            loss = (np.linalg.norm(colors - centers[group], axis=1) ** 2).sum()
+            loss *= 1 + 4 * max(0.0, 0.3 - smaller)
+            if best is None or loss < best[0]:
+                best = loss, group
+        group = best[1]
+        centers = np.array([colors[group == k].mean(0) for k in (0, 1)])
+        if self._teams is None:  # group 0 starts as the lighter jersey, then keeps its number
+            swap = light[group == 0].mean() < light[group == 1].mean()
+        else:
+            gap = np.linalg.norm(centers[:, None] - self._teams[None], axis=2)
+            swap = gap[0, 0] + gap[1, 1] > gap[0, 1] + gap[1, 0]
+        if swap:
+            group, centers = 1 - group, centers[::-1]
+        self._teams = centers if self._teams is None else 0.8 * self._teams + 0.2 * centers
         for t, k in zip(known, group):
             t.group = int(k)
+
+    def crowd(self) -> Optional[tuple[float, float, float]]:
+        """The square around the most crowded spot, which is the line before the snap."""
+        live = self.live()
+        if len(live) < 8:
+            return None
+        feet = np.array([(t.feet[0], t.feet[1] - t.height / 2) for t in live])
+        near = np.linalg.norm(feet[:, None] - feet[None], axis=2) < 4 * self.yard()
+        group = near[near.sum(1).argmax()]
+        spot = feet[group].mean(0)
+        yard = np.max([t.height for t, here in zip(live, group) if here]) / PLAYER_YARDS
+        return float(spot[0]), float(spot[1]), float(9.5 * yard)
 
     def yard(self) -> float:
         """Pixels per yard across the screen, from how tall the players look."""

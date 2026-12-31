@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import urllib.request
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 
@@ -55,19 +56,50 @@ class PlayerDetector:
             strides.append(np.full((n * n, 1), stride))
         self._cells, self._strides = np.concatenate(cells), np.concatenate(strides)
 
-    def find(self, frame: np.ndarray) -> np.ndarray:
+    def find(self, frame: np.ndarray, crowd: Optional[tuple] = None) -> np.ndarray:
         """frame is BGR. Returns rows of x1, y1, x2, y2, score.
 
-        Wide frames are read as overlapping square tiles, since players are small.
+        Wide frames are read as overlapping square tiles, since players are small. crowd is
+        (x, y, size) of a square to look at again up close, to tell linemen apart.
         """
         height, width = frame.shape[:2]
         tiles = max(1, round(width / height + 0.2))
         starts = np.linspace(0, max(0, width - height), tiles).round().astype(int)
         found = [self._tile(frame[:, x : x + height], x) for x in starts]
+        if crowd is not None and crowd[2] < 0.9 * height:
+            size = int(crowd[2])
+            left = int(np.clip(crowd[0] - size / 2, 0, width - size))
+            top = int(np.clip(crowd[1] - size / 2, 0, height - size))
+            close = self._tile(frame[top : top + size, left : left + size], left)
+            close[:, [1, 3]] += top
+            # People cut by the edge of the square are seen whole in the other tiles.
+            x1, y1, x2, y2 = close[:, :4].T
+            whole = (x1 > left + 3) & (x2 < left + size - 3) & (y1 > top + 3)
+            close = close[whole & (y2 < top + size - 3)]
+            middle = [(rows[:, 0] + rows[:, 2]) / 2 for rows in found]
+            found = [
+                rows[~self._inside(rows, x, (left, top, size), close)]
+                for rows, x in zip(found, middle)
+            ] + [close]
         rows = np.concatenate(found)
         if not len(rows):
             return rows
         return rows[keep_best(rows[:, :4], rows[:, 4], 0.6)]
+
+    @staticmethod
+    def _inside(rows, middle, square, close) -> np.ndarray:
+        """Wide-view boxes that the close look replaces."""
+        left, top, size = square
+        edge = 0.12 * size
+        inside = (middle > left + edge) & (middle < left + size - edge)
+        inside &= (rows[:, 1] > top + 3) & (rows[:, 3] < top + size - 3)
+        if not len(close):
+            return np.zeros(len(rows), bool)
+        low = np.maximum(rows[:, None, :2], close[None, :, :2])
+        high = np.minimum(rows[:, None, 2:4], close[None, :, 2:4])
+        shared = np.clip(high - low, 0, None).prod(2).sum(1)
+        area = (rows[:, 2] - rows[:, 0]) * (rows[:, 3] - rows[:, 1])
+        return inside & (shared > 0.5 * area)
 
     def _tile(self, tile: np.ndarray, left: int) -> np.ndarray:
         import cv2

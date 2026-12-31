@@ -6,7 +6,7 @@ Four choices shape the design:
 
 - **One `Game` object holds everything known about a game.** The play feed, the sound, the picture and you all write to it. The overlay and the web page only read from it.
 - **Each fact remembers its source.** What you enter beats what is heard or seen, so a misheard word can't undo your correction.
-- **Fast work stays local.** Finding, following and forecasting players never leaves the computer. Only still frames go to the Claude API, up to a spending limit.
+- **Fast work stays local.** Finding, following and forecasting players never leaves the computer. Reading names and the score is local too. Still frames go to the Claude API only if you choose that reader, up to a spending limit.
 - **Python does the work, JavaScript only draws.** Browsers can't run Python, so the 3D view is the one part in JavaScript.
 
 The code is on [GitHub](https://github.com/Chowster111/beat-the-coordinator).
@@ -20,11 +20,11 @@ The overlay also takes box positions straight from the `Watcher`, because they c
 One snap goes through these steps:
 
 1. `PlayClock` sees the players stand still and reports “set”.
-2. `Watcher` sends one frame with numbered boxes to Claude and gets a `FormationReading`.
+2. `FreeWatcher` reads the score graphic and jersey close-ups on this computer. With `--reader claude` or `haiku`, `Watcher` sends one numbered frame to Claude and gets a `FormationReading`.
 3. Jersey numbers are matched to the roster, and names stay attached to each `Track`.
 4. `Game.observe` stores the cues, and `Brain.predict` makes a new `Prediction`.
-5. `PlayClock` reports “snap”. `MotionModel` forecasts every player's path while the play runs.
-6. `PlayClock` reports “over”. Claude reads five frames of the play and returns a `PlayReading`.
+5. `PlayClock` reports “snap”. `PlayView` updates the routes, the chance of a pass, the likeliest target and the ball's path while the play runs.
+6. `PlayClock` reports “over”. The free reader takes the result from the next down. Claude, if chosen, reads five frames and returns a `PlayReading`.
 
 ## Data structures
 
@@ -43,7 +43,11 @@ These are plain dataclasses in `models.py`, unless another file is named. They c
 | `HeldLook` (`game.py`) | A formation read before the feed caught up | offense, down, distance, cues, coverage, at |
 | `Track` (`track.py`) | One person followed across frames | id, box, trail, velocity, group, side, jersey, name, team, forecast |
 | `Forecast` (`motion.py`) | Where a player may go | path, likely, possible, speed |
-| `ShownPlayer` (`watch.py`) | What the overlay draws for a player | box, velocity, label, ends, spread, card |
+| `ShownPlayer` (`watch.py`) | What the overlay draws for a player | box, velocity, label, ends, spread, card, route, target, chosen |
+| `ScoreGraphic` (`local.py`) | What was read from the score graphic | teams, scores, down, distance, quarter, clock |
+| `Roles` (`routes.py`) | Who lines up where | quarterback, line, receivers, backs |
+| `RouteGuess` (`routes.py`) | Where one receiver may run | likely routes, their chances, the path |
+| `PlayShown` (`playview.py`) | What the overlay draws for a play | lines, passing, ball, away, carrier |
 | `FormationReading`, `PlayReading` (`vision.py`) | Claude's structured replies | the score graphic, jerseys by box, pairs; or call, concept, result, yards |
 
 ### Collections and why they were chosen
@@ -74,6 +78,11 @@ Each class has one job. Most runs have one object of each class. `Track` has one
 | `PlayerDetector` | `detect.py` | Finds people in a frame | find |
 | `PlayerTracker` | `track.py` | Follows people, removes camera movement, asks for forecasts | update, speeds, on\_screen |
 | `MotionModel` | `motion.py` | Forecasts each player's next 1.5 seconds | predict |
+| `FreeWatcher` | `local.py` | A `Watcher` that reads names, score and results without Claude | read\_formation, apply\_score, name\_players |
+| `ScoreReader`, `JerseyReader`, `SideFinder` | `local.py` | Read the score graphic and numbers, and work out which team wears which color | read |
+| `PlayView` | `playview.py` | Follows one play from set to finish: roles, routes, target and throw | update |
+| `Camera`, `Ground`, `BallFinder` | `playview.py` | Turn screen positions into yards, and find the ball in flight | update |
+| `Learned` | `routes.py` | Holds the route shapes and weights learned from tracking | |
 | `FrameReader` | `vision.py` | Asks Claude about frames and counts the cost | before\_snap, after\_play |
 | `Watcher` | `watch.py` | Runs the picture side and writes results to the `Game` | step, read\_formation, apply\_formation, apply\_play |
 | `Overlay`, `Panel`, `BoxLayer`, `RegionPicker` | `overlay.py` | The floating windows | use, pin, pause, refresh |
@@ -97,7 +106,7 @@ Slow work never blocks the boxes. `Game` is guarded by one lock, and every chang
 | --- | --- | --- |
 | Main | Draws the overlay | Boxes 30 times a second, words 3 times |
 | Watcher | Finds and follows players | As fast as the computer allows, about 5 times a second in testing |
-| Reading | Waits for Claude, one request at a time | Before the snap and after each play |
+| Reading | Reads the score and jerseys, or waits for Claude | Before the snap and after each play |
 | Speech | Turns sound into sentences | Whenever someone speaks |
 | Feed | Polls ESPN | Every 5 seconds |
 | Web server | Answers the page | On request, from this computer only |
@@ -113,8 +122,9 @@ Between detections, the overlay slides each box along at the player's current sp
 | `lineups.json` | Rosters with jersey numbers, routes and coverage results | nflverse rosters, snaps and participation |
 | `pool.npz` | Real plays for simulations, failures included | nflverse plays |
 | `motion.json` | Weights for the movement forecasts | One 2017 game of NFL Big Data Bowl tracking |
+| `play_reader.json` | Route shapes, and weights for run or pass and the target | The same game, 134 plays |
 
-The player detector (YOLOX) and the speech model (Parakeet) are ready-made models. The app downloads them separately.
+The player detector (YOLOX), the speech model (Parakeet) and the jersey reader (Qwen3.5 2B, through Ollama) are ready-made models, downloaded separately.
 
 ## What was measured, and what is untested
 
@@ -124,6 +134,9 @@ The player detector (YOLOX) and the speech model (Parakeet) are ready-made model
 | Exact call out of seven | 56% right | The same plays |
 | Failure rates | Incompletions, sacks and interceptions within about 2 points of real rates | 6,000 real 2026 plays |
 | Movement, 1 second ahead | Typical miss 1.3 yards, against 1.5 for a straight line | Held-out plays from the one 2017 game |
+| Run or pass from movement | 81% right 0.6 seconds after the snap, 89% at 1.2 | Held-out plays from the same game |
+| Likeliest target | About 1 in 3 before the throw, 86% 0.4 seconds after it | 69 passes from the same game |
+| Free reader | Down and teams 12 of 12 stills, 9 of 9 names shown | Pictures from the app's own 3D scene |
 | Finding players | 65% to 79% of players in view | Two filmed plays from the app's own 3D scene |
 | Keeping the right box on a player | 97% of frames | The same two films |
 | Speech | 9 to 12 of 12 facts kept | A synthetic announcer over synthetic crowd noise |
@@ -136,6 +149,7 @@ The player detector (YOLOX) and the speech model (Parakeet) are ready-made model
 
 **Known limits:**
 
+- Route lines beat a straight line only until about a second after the snap. On the app's own films they were worse than a straight line.
 - Players bunched at the line of scrimmage often share a box or get none.
 - Yards on screen are estimated from player height, so speeds and paths are approximate.
 - Names need a readable jersey number and a current NFL roster. College and older games get boxes and paths only.

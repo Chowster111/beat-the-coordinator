@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 from playwright.sync_api import sync_playwright
 
-FPS, BEFORE_SNAP, FRAMES = 12, 18, 75
+FPS, BEFORE_SNAP, FRAMES = 12, 30, 87
 WIDTH, HEIGHT = 1280, 620
 START = """([view, index]) => {
   const game = getGame(), play = game.plays[index], call = play.sim[4] ? 4 : 3;
@@ -49,7 +49,7 @@ def main(view: str, play: int, name: str) -> None:
     film = cv2.VideoWriter(
         f"data/{name}.mp4", cv2.VideoWriter_fourcc(*"mp4v"), FPS, (WIDTH, HEIGHT)
     )
-    truth = []
+    truth, balls = [], []
     with sync_playwright() as play_wright:
         browser = play_wright.chromium.launch(
             executable_path="/usr/bin/google-chrome",
@@ -65,13 +65,16 @@ def main(view: str, play: int, name: str) -> None:
         page.evaluate(START, [view, play])
         for frame in range(FRAMES):
             seconds = max(0, (frame - BEFORE_SNAP) / FPS)
-            truth.append(page.evaluate("t => { Field.show(t); return Field.where(); }", seconds))
+            seen = page.evaluate("t => { Field.show(t); return Field.where(); }", seconds)
+            truth.append(seen["players"])
+            balls.append(dict(spot=seen["ball"], thrown=seen["thrown"], to=seen["to"], at=seconds))
             area = dict(x=0, y=0, width=WIDTH, height=HEIGHT)
             shot = page.screenshot(type="jpeg", quality=90, clip=area)
             film.write(cv2.imdecode(np.frombuffer(shot, np.uint8), cv2.IMREAD_COLOR))
         browser.close()
     film.release()
     json.dump(truth, open(f"data/{name}.json", "w"))
+    json.dump(balls, open(f"data/{name}_ball.json", "w"))
     print(f"filmed {FRAMES} frames to data/{name}.mp4")
 
 

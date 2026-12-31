@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .brain import Brain, plain
-from .listen import NameFinder, hear
+from .listen import NameFinder, call_heard, hear
 from .models import (
     CALLS,
     Coverage,
@@ -72,6 +72,7 @@ class Game:
         self.maybe_hurt: list[tuple[str, str]] = []
         self.notes: list[Note] = []
         self.held: Optional[HeldLook] = None
+        self.heard_call: Optional[str] = None  # the last play, as the announcer told it
         self.names = NameFinder(brain.rosters, self.teams)
         self.status: dict[str, str] = {}
         self._simulations: tuple = (None, {})
@@ -242,6 +243,7 @@ class Game:
                 if (team, name) not in self.maybe_hurt and plain(name) not in self.absent(team):
                     self.maybe_hurt.append((team, name))
             facts = facts_of(heard.cues, heard.coverage, heard.pairs)
+            self.heard_call = call_heard(text) or self.heard_call
             return self.note(text, facts + [f"{n} may be hurt" for _, n in heard.injuries])
 
     def hold(self, look: HeldLook) -> None:

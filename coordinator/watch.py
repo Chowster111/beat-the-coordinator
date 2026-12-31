@@ -14,6 +14,8 @@ from .brain import Brain
 from .detect import MODEL_FILE, PlayerDetector
 from .game import Game, HeldLook, Setting, facts_of
 from .models import CALLS, Player, PlayRecord, Situation
+from .playview import PlayShown, PlayView
+from .routes import BLOCK
 from .screen import PictureSource, PlayClock
 from .track import PlayerTracker, Track
 from .vision import FormationReading, FrameReader, PlayReading, ReadingFailed
@@ -34,6 +36,11 @@ class ShownPlayer:
     ends: list[tuple[float, float]]  # likely place in 0.5, 1 and 1.5 seconds
     spread: tuple[float, float]  # radii holding the player half the time, 1.5 seconds on
     card: list[str] = field(default_factory=list)
+    route: list[tuple[float, float]] = field(default_factory=list)  # likely path from here
+    other_route: list[tuple[float, float]] = field(default_factory=list)
+    route_name: str = ""
+    target: Optional[float] = None  # chance of getting the ball
+    chosen: bool = False
 
 
 @dataclass
@@ -42,6 +49,8 @@ class Shown:
     players: list[ShownPlayer] = field(default_factory=list)
     phase: str = "waiting"
     frame_ms: float = 0.0
+    passing: Optional[float] = None  # chance of a pass, updated through the play
+    ball: list[tuple[float, float, bool]] = field(default_factory=list)  # x, y, really seen
 
 
 def player_card(brain: Brain, team: str, player: Player) -> list[str]:
@@ -93,11 +102,12 @@ class Watcher:
         self.finished = False
         self.status = "Following players"
         if reader is None:
-            self.status = "Boxes only. Names and plays need a Claude API sign-in"
+            self.status = "Boxes only"
         self.shown = Shown()
         self.last_play = ""
         self._detector = detector or (PlayerDetector() if source else None)
         self._tracker, self._clock = PlayerTracker(), PlayClock()
+        self._play = PlayView()
         self._lock = threading.Lock()
         self._reading = threading.Lock()
         self._frame: Optional[tuple[np.ndarray, list[tuple[int, np.ndarray]]]] = None
@@ -137,17 +147,25 @@ class Watcher:
         if frame[::16, ::16].mean() < 3:
             self.status = "The picture is black. The streaming app may block screen capture"
             return True
-        tracks = self._tracker.update(frame, self._detector.find(frame), now)
+        tracks = self._tracker.update(frame, self._detector.find(frame, self._tracker.crowd()), now)
         if self._tracker.scene_cut:
             self._play_frames_done()
         event = self._clock.update(self._tracker.speeds(), now, self._tracker.scene_cut)
+        play = self._follow_play(frame, now)
+        height, width = frame.shape[:2]
         with self._lock:
             self._frame = frame, [(t.id, t.box.copy()) for t in tracks]
             self.shown = Shown(
                 began,
-                [self._show(t, frame.shape) for t in tracks],
+                [
+                    self._show(t, frame.shape)
+                    for t in tracks
+                    if t.id not in play.away and now - t.seen_at < 0.35
+                ],
                 self._clock.phase,
                 1000 * (time.monotonic() - began),
+                play.passing,
+                [(x / width, y / height, seen) for x, y, seen in play.ball],
             )
         if self._clock.phase == "live":
             self._play_frames.append(frame)
@@ -160,10 +178,32 @@ class Watcher:
             self._play_frames_done()
         return True
 
+    def _follow_play(self, frame: np.ndarray, now: float) -> PlayShown:
+        before = self.game.prediction if self.game else None
+        return self._play.update(
+            frame,
+            self._tracker,
+            self._clock.phase,
+            now,
+            before.pass_chance if before else 0.58,
+            self._side_color.get("offense"),
+            lambda t: self._player(t.team, t.name) if t.name and t.team else None,
+            self.brain.routes,
+            self._target_share,
+        )
+
+    def _target_share(self, player: Player) -> float:
+        """Share of the team's throws that go to this player."""
+        if not self.game or not self.game.pending:
+            return 0.0
+        rows = self.brain.usage.get(self.game.pending.offense, {}).get("rec", [])
+        total = sum(row[2] for row in rows) or 1
+        return next((row[2] / total for row in rows if row[0] == player.name), 0.01)
+
     def _show(self, t: Track, shape: tuple) -> ShownPlayer:
         size = np.array([shape[1], shape[0]])
         ends, spread, label, card = [], (0.0, 0.0), "", []
-        if t.forecast is not None:
+        if t.forecast is not None and t.id not in self._play.shown.resting:
             ends = [tuple(self._tracker.on_screen(t, p) / size) for p in t.forecast.path]
             reach = self._tracker.on_screen(t, np.full(2, t.forecast.likely[-1])) - t.feet
             spread = tuple(reach / size)
@@ -175,7 +215,7 @@ class Watcher:
             label = f"#{t.jersey}"
         if card and t.forecast is not None:
             card = card + [f"Moving {t.forecast.speed * 2.045:.0f} mph (estimate)"]
-        return ShownPlayer(
+        shown = ShownPlayer(
             t.id,
             tuple(t.box / np.tile(size, 2)),
             tuple((t.velocity + self._tracker.pan_speed) / size),
@@ -185,6 +225,14 @@ class Watcher:
             spread,
             card,
         )
+        line = self._play.shown.lines.get(t.id)
+        if line:
+            shown.route = [tuple(p / size) for p in line.points]
+            if line.other is not None:
+                shown.other_route = [tuple(p / size) for p in line.other]
+            shown.route_name = "" if line.name == BLOCK else line.name.split("/")[0].lower()
+            shown.target, shown.chosen = line.target, line.chosen
+        return shown
 
     def _player(self, team: str, name: str) -> Optional[Player]:
         return next((p for p in self.brain.rosters.get(team, []) if p.name == name), None)

@@ -11,8 +11,10 @@ from typing import List, Literal, Optional
 import anthropic
 from pydantic import BaseModel
 
-MODEL = "claude-opus-5-6"
-INPUT_PRICE, OUTPUT_PRICE = 4e-6, 20e-6  # dollars per token
+MODELS = {  # name, then dollars per token in and out
+    "claude": ("claude-opus-5-6", 4e-6, 20e-6),
+    "haiku": ("claude-haiku-5-5", 0.1e-6, 0.5e-6),
+}
 
 BEFORE_SNAP = """This is one frame of football video, usually an NFL broadcast.
 A detector drew thin boxes with small numbers on the people it found. Those numbers are box
@@ -125,7 +127,8 @@ class ReadingFailed(Exception):
 
 
 class FrameReader:
-    def __init__(self):
+    def __init__(self, choice: str = "claude"):
+        self.model, self._input_price, self._output_price = MODELS[choice]
         self._client = anthropic.Anthropic(timeout=40, max_retries=1)
         self.dollars = 0.0
 
@@ -148,13 +151,16 @@ class FrameReader:
             for jpeg in jpegs
         ]
         content.append({"type": "text", "text": prompt})
+        # If Opus declines a frame, the API retries it on another Claude model. Haiku has no
+        # such retry, so a declined frame is skipped.
+        retry = {}
+        if self.model.startswith("claude-opus"):
+            retry = dict(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
         try:
             reply = self._client.beta.messages.parse(
-                model=MODEL,
+                model=self.model,
                 max_tokens=16000,
-                # If the model declines a frame, the API retries it on another Claude model.
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
+                **retry,
                 output_config={"effort": "low"},
                 output_format=shape,
                 messages=[{"role": "user", "content": content}],
@@ -170,7 +176,9 @@ class FrameReader:
             text = "No Claude API sign-in found" if missing else "The reading came back incomplete"
             raise ReadingFailed(text) from error
         usage = reply.usage
-        self.dollars += usage.input_tokens * INPUT_PRICE + usage.output_tokens * OUTPUT_PRICE
+        self.dollars += (
+            usage.input_tokens * self._input_price + usage.output_tokens * self._output_price
+        )
         if reply.stop_reason != "end_turn" or reply.parsed_output is None:
             raise ReadingFailed(f"No reading for that frame ({reply.stop_reason})")
         return reply.parsed_output

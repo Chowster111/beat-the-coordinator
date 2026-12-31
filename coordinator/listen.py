@@ -207,6 +207,28 @@ def hear(text: str, names: NameFinder, offense: Optional[str]) -> Heard:
     return heard
 
 
+CALL_PHRASES = [  # first match wins
+    ("Punt", r"\bpunts?\b|\bpunted\b"),
+    ("Field goal", r"\bfield goal\b.*\b(good|no good|wide|blocked)\b"),
+    (
+        "Pass",
+        r"\b(throws?|threw|passes|sacked|scrambles?|intercepted|picked off|incomplete)\b"
+        r"|\b(complete|caught|pass) (to|by|for|intended)\b|\bpass is\b|\bmakes the catch\b",
+    ),
+    ("Outside run", r"\b(toss|sweep|pitch|bounces (it )?outside|off (left|right) tackle)\b"),
+    (
+        "Inside run",
+        r"\bup the middle\b|\b(hands off|handoff|hand-off|carries|carry|rushes for|runs for)\b",
+    ),
+]
+
+
+def call_heard(text: str) -> Optional[str]:
+    """The kind of play the announcer just described, or None."""
+    low = text.lower()
+    return next((call for call, phrase in CALL_PHRASES if re.search(phrase, low)), None)
+
+
 def _pair(between: str, a: Mention, b: Mention, offense: str) -> Optional[tuple[str, str]]:
     if re.search(r"[.!?;]\s", between):
         return None

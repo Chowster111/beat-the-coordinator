@@ -1838,10 +1838,19 @@ window.Field = (() => {
           const q = v.clone().project(cam);
           return [((q.x + 1) / 2) * w, ((1 - q.y) / 2) * h];
         };
-      return P.map((p, i) => {
+      const players = P.map((p, i) => {
         const g = men[i].position;
-        return { n: p.n, j: p.j, o: p.s, k: p.k, feet: f(g.clone()), head: f(g.clone().setY(2.6)) };
+        return {
+          n: p.n,
+          j: p.j,
+          o: p.s,
+          k: p.k,
+          feet: f(g.clone()),
+          head: f(g.clone().setY(2.6)),
+          yards: [-g.z, g.x],
+        };
       });
+      return { players, ball: f(bm.position), thrown: ball.fly || null, to: S && S.who && S.who.n };
     },
   };
 })();

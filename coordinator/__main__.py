@@ -22,12 +22,12 @@ from .server import App, serve
 from .watch import Watcher
 
 
-def make_reader():
-    """None when the anthropic package or a sign-in is missing. The rest still works."""
+def make_reader(choice: str):
+    """A Claude reader. None when the anthropic package or a sign-in is missing. The rest still works."""
     try:
         from .vision import FrameReader
 
-        return FrameReader()
+        return FrameReader(choice)
     except ImportError as error:
         print(f"Reading plays is off: {error}")
         return None
@@ -92,7 +92,10 @@ def run_page(args) -> None:
         return
     brain, app, loop = started
     game = loop.feed.game
-    watcher = Watcher(brain, reader=make_reader(), game=game, budget=args.budget)
+    if args.reader == "local":
+        print("Pictures sent from the page need --reader claude or --reader haiku.")
+    reader = None if args.reader == "local" else make_reader(args.reader)
+    watcher = Watcher(brain, reader=reader, game=game, budget=args.budget)
 
     def on_frame(data: bytes) -> bool:
         reading = watcher.read_jpeg(data)
@@ -111,6 +114,7 @@ def run_page(args) -> None:
 def run_overlay(args) -> None:
     from .detect import download_detector
     from .listen import speech_ready
+    from .local import FreeWatcher
     from .overlay import Overlay
     from .screen import ScreenSource, SystemSound
 
@@ -126,12 +130,15 @@ def run_overlay(args) -> None:
     else:
         brain = Brain()
         app = App(lambda: current["watcher"].game if current else None)
-    reader = make_reader()
+    reader = None if args.reader == "local" else make_reader(args.reader)
 
     def make_watcher(region, pixel_ratio) -> Watcher:
         old = current.get("watcher")
         source = ScreenSource(region, pixel_ratio)
-        current["watcher"] = Watcher(brain, source, reader, game, args.budget)
+        if args.reader == "local":
+            current["watcher"] = FreeWatcher(brain, source, game)
+        else:
+            current["watcher"] = Watcher(brain, source, reader, game, args.budget)
         if old and not game:
             current["watcher"].game = old.game  # keep the history when the area is moved
         return current["watcher"]
@@ -144,6 +151,14 @@ def run_overlay(args) -> None:
         args.show_in_recordings,
         lambda: sound.problem if sound else "",
     ).run()
+
+
+def run_film(args) -> None:
+    from .detect import download_detector
+    from .film import draw_over
+
+    download_detector()
+    draw_over(Brain(), args.video, args.out, args.offense, args.defense, args.every)
 
 
 def main() -> None:
@@ -168,10 +183,22 @@ def main() -> None:
         action="store_true",
         help="let screen recordings and shares capture the overlay",
     )
+    film = commands.add_parser("film", help="draw routes, targets and names onto a video file")
+    film.add_argument("video")
+    film.add_argument("out", help="the new .mp4")
+    film.add_argument("--offense", help="team code, when the clip has no score graphic")
+    film.add_argument("--defense")
+    film.add_argument("--every", type=int, default=1, help="use every 2nd, 3rd... frame")
     for command in (live, replay, watch):
         command.add_argument("--port", type=int, default=8765)
         command.add_argument(
-            "--budget", type=float, default=2.0, help="most to spend on readings, in dollars"
+            "--reader",
+            choices=("local", "haiku", "claude"),
+            default="local",
+            help="local is free. The other two use the Claude API and are billed",
+        )
+        command.add_argument(
+            "--budget", type=float, default=2.0, help="most to spend on Claude, in dollars"
         )
     args = parser.parse_args()
 

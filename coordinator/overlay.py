@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import ctypes
+import math
 import sys
 import time
 import webbrowser
 from typing import Callable, Optional
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QPainter, QPen
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -27,6 +28,9 @@ from .watch import ShownPlayer, Watcher
 
 COLORS = (QColor("#ffd166"), QColor("#5cc8ff"))  # the lighter jerseys, the darker jerseys
 UNSURE = QColor("#d7dde3")
+ROUTE = QColor("#f4f7fa")
+TARGET = QColor("#ff5fa2")  # the player most likely to get the ball
+BALL = QColor("#ff8c2e")
 ON_TOP = Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
 STYLE = """
 QWidget#panel { background: #15191e; }
@@ -131,16 +135,23 @@ class BoxLayer(QWidget):
         for player in shown.players:
             box = self._rect(player, age)
             color = COLORS[player.group] if player.group in (0, 1) else UNSURE
-            if self.show_paths and player.ends:
+            if self.show_paths and len(player.route) > 1:
+                self._route(painter, player, box)
+            elif self.show_paths and player.ends:
                 self._path(painter, player, box, color)
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(color, 1.6))
             painter.drawRect(box)
-            label = self._label(painter, player.label, box, color) if player.label else box
+            if player.chosen:
+                self._target_box(painter, box)
+            text, tint = self._words(player), TARGET if player.chosen else color
+            label = self._label(painter, text, box, tint) if text else box
             if player.id == self.pinned or (
                 player.card and (box.contains(mouse) or label.contains(mouse))
             ):
                 expanded = player, box, color
+        if self.show_paths and len(shown.ball) > 1:
+            self._ball(painter, shown.ball)
         if expanded:
             self._card(painter, *expanded)
 
@@ -150,6 +161,73 @@ class BoxLayer(QWidget):
         dx, dy = player.velocity[0] * age, player.velocity[1] * age
         return QRectF((x1 + dx) * w, (y1 + dy) * h, (x2 - x1) * w, (y2 - y1) * h)
 
+    def _words(self, player: ShownPlayer) -> str:
+        parts = [player.label] if player.label else []
+        if self.show_paths and player.target is not None:
+            if player.chosen or player.target >= 0.1:
+                parts.append(f"{player.target:.0%}")
+            if player.route_name:
+                parts.append(player.route_name)
+        return " ".join(parts)
+
+    def _route(self, painter: QPainter, player: ShownPlayer, box: QRectF) -> None:
+        """Where a receiver is likely to run from here, and the runner-up as a faint line."""
+        w, h = self.width(), self.height()
+        x0, y0 = player.route[0]
+        start = QPointF(box.center().x(), box.bottom())
+        for points, main in ((player.other_route, False), (player.route, True)):
+            if len(points) < 2:
+                continue
+            line = QPolygonF([start + QPointF((x - x0) * w, (y - y0) * h) for x, y in points])
+            tint = QColor(TARGET if player.chosen else ROUTE)
+            tint.setAlpha(235 if main else 110)
+            wide = (3.4 if player.chosen else 2.2) if main else 1.4
+            dark = QPen(QColor(0, 0, 0, 90), wide + 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            pen = QPen(tint, wide, Qt.SolidLine if main else Qt.DashLine, Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            painter.setBrush(Qt.NoBrush)
+            if main:
+                painter.setPen(dark)
+                painter.drawPolyline(line)
+            painter.setPen(pen)
+            painter.drawPolyline(line)
+            tip, back = line[-1], line[max(0, len(line) - 6)]
+            way = tip - back
+            length = math.hypot(way.x(), way.y())
+            if main and length > 4:
+                way = way / length
+                side = QPointF(-way.y(), way.x())
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(tint)
+                reach = 9 if player.chosen else 7
+                painter.drawPolygon(QPolygonF([tip + way * reach, tip + side * 5, tip - side * 5]))
+
+    def _target_box(self, painter: QPainter, box: QRectF) -> None:
+        """Corner brackets around the likely target, so it stands out without its color."""
+        frame = box.adjusted(-5, -5, 5, 5)
+        reach = min(frame.width(), frame.height()) * 0.35
+        painter.setPen(QPen(TARGET, 3.2, Qt.SolidLine, Qt.RoundCap))
+        for corner, sx, sy in (
+            (frame.topLeft(), 1, 1),
+            (frame.topRight(), -1, 1),
+            (frame.bottomLeft(), 1, -1),
+            (frame.bottomRight(), -1, -1),
+        ):
+            painter.drawLine(corner, corner + QPointF(sx * reach, 0))
+            painter.drawLine(corner, corner + QPointF(0, sy * reach))
+
+    def _ball(self, painter: QPainter, ball: list[tuple[float, float, bool]]) -> None:
+        """The ball's path. Solid where it was seen, dotted where it is only assumed."""
+        w, h = self.width(), self.height()
+        points = [QPointF(x * w, y * h) for x, y, _ in ball]
+        for a, b, before, after in zip(points, points[1:], ball, ball[1:]):
+            seen = before[2] and after[2]
+            painter.setPen(QPen(BALL, 3 if seen else 2, Qt.SolidLine if seen else Qt.DotLine))
+            painter.drawLine(a, b)
+        painter.setPen(QPen(QColor(40, 20, 5), 1.5))
+        painter.setBrush(BALL)
+        painter.drawEllipse(points[-1], 5, 4)
+
     def _path(self, painter: QPainter, player: ShownPlayer, box: QRectF, color: QColor) -> None:
         w, h = self.width(), self.height()
         points = [QPointF(box.center().x(), box.bottom())]
@@ -158,11 +236,13 @@ class BoxLayer(QWidget):
         if moved.manhattanLength() < box.height() * 0.35:
             return  # standing still
         faint = QColor(color)
-        faint.setAlpha(45)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(faint)
-        painter.drawEllipse(points[-1], player.spread[0] * w, player.spread[1] * h)
-        painter.setPen(QPen(color, 2.4, Qt.SolidLine, Qt.RoundCap))
+        if self.watcher.shown.passing is None:
+            faint.setAlpha(45)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(faint)
+            painter.drawEllipse(points[-1], player.spread[0] * w, player.spread[1] * h)
+        faint.setAlpha(170)
+        painter.setPen(QPen(faint, 1.8, Qt.SolidLine, Qt.RoundCap))
         painter.drawPolyline(points)
 
     def _label(self, painter: QPainter, text: str, box: QRectF, color: QColor) -> QRectF:
@@ -236,7 +316,12 @@ class Panel(QWidget):
         self.status = label("quiet")
         for row in (
             [("Choose area", overlay.choose), ("Read now", overlay.read), ("Pause", overlay.pause)],
-            [("Paths", overlay.paths), ("Open 3D view", overlay.open_page), ("Quit", overlay.quit)],
+            [
+                ("Swap ball", overlay.swap),
+                ("Paths", overlay.paths),
+                ("3D view", overlay.open_page),
+                ("Quit", overlay.quit),
+            ],
         ):
             line = QHBoxLayout()
             for text, action in row:
@@ -277,7 +362,10 @@ class Panel(QWidget):
             worth = f"The best call is worth {gain:+.2f} points."
             if p.optimal == p.predicted:
                 worth = "The likely call is also the best one."
-            self.chances.setText(f"Pass {p.pass_chance:.0%}. {best.capitalize()}. {worth}")
+            live = watcher.shown.passing if watcher.shown.phase == "live" else None
+            passing = p.pass_chance if live is None else live
+            now = "" if live is None else " now"
+            self.chances.setText(f"Pass {passing:.0%}{now}. {best.capitalize()}. {worth}")
             pairs = [(r, d) for r, (d, how) in game.guards[s.offense].items() if how != "assumed"]
             self.matchup.setText("; ".join(f"{d} on {r}" for r, d in pairs[:3]))
         else:
@@ -385,6 +473,10 @@ class Overlay:
             self.watcher.paused = not self.watcher.paused
             self.panel.pause_button.setText("Resume" if self.watcher.paused else "Pause")
             self.layer.setVisible(not self.watcher.paused)
+
+    def swap(self) -> None:
+        if self.watcher and hasattr(self.watcher, "swap_offense"):
+            self.watcher.swap_offense()
 
     def paths(self) -> None:
         if self.layer:

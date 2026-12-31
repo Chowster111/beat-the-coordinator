@@ -1,5 +1,5 @@
 """Plays a film in a real window on a virtual screen, and runs the whole app over it the way
-`python -m coordinator watch` does, without a Claude sign-in.
+`python -m coordinator watch` does, with the free local reader.
 
     xvfb-run -s "-screen 0 1700x760x24" python tests/test_screen.py
 """
@@ -19,7 +19,6 @@ from coordinator.screen import Region  # noqa: E402
 windows = [subprocess.Popen(["xcompmgr"])]
 player = "ffplay -loglevel error -noborder -left 0 -top 0 -loop 0 data/f_tv.mp4"
 windows.append(subprocess.Popen(player.split()))
-cli.make_reader = lambda: None
 seen = {}
 
 
@@ -45,7 +44,9 @@ overlay.Overlay = Scripted
 time.sleep(2)
 try:
     cli.run_overlay(
-        argparse.Namespace(team=None, mute=True, port=8793, budget=1, show_in_recordings=True)
+        argparse.Namespace(
+            team=None, mute=True, port=8793, budget=1, reader="local", show_in_recordings=True
+        )
     )
 finally:
     for window in windows:
