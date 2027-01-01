@@ -96,8 +96,8 @@ class SteadyLine:
     doesn't move at all.
     """
 
-    def __init__(self, step: float):
-        self._step = step
+    def __init__(self, step: float, smooth: float = 2.0):
+        self._step, self._smooth = step, smooth  # smooth is in steps
         self._points: Optional[np.ndarray] = None
         self._now = 0.0
 
@@ -106,7 +106,7 @@ class SteadyLine:
         return self._points[-1]
 
     def update(self, now: float, points: np.ndarray, start: np.ndarray) -> np.ndarray:
-        points = gaussian_filter1d(points, 2.0, axis=0, mode="nearest")
+        points = gaussian_filter1d(points, self._smooth, axis=0, mode="nearest")
         old = self._points
         if old is not None and len(old) == len(points):
             gone = now - self._now

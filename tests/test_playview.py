@@ -16,18 +16,20 @@ sys.path.insert(0, ".")
 from coordinator import playview, track  # noqa: E402
 from coordinator.detect import PlayerDetector  # noqa: E402
 from coordinator.playview import PlayView  # noqa: E402
+from coordinator.routes import BLOCK, RouteBook, read_route  # noqa: E402
 from coordinator.screen import PlayClock  # noqa: E402
 from coordinator.track import PlayerTracker  # noqa: E402
 
 # The simulator draws its players about a fifth taller than real ones.
 playview.PLAYER_YARDS = track.PLAYER_YARDS = 2.45
 
+SNAP = 30  # frames, from film_scene.py
 name, every = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 2
 film = cv2.VideoCapture(f"data/{name}.mp4")
 truth, balls = json.load(open(f"data/{name}.json")), json.load(open(f"data/{name}_ball.json"))
 fps = film.get(cv2.CAP_PROP_FPS)
 detector, tracker, clock, view = PlayerDetector(), PlayerTracker(), PlayClock(), PlayView()
-ahead, scale, ball_miss, log = [], [], [], []
+ahead, scale, ball_miss, log, told = [], [], [], [], {}
 jumps, renamed, last_line = [], 0, {}  # how steady the lines are
 
 
@@ -55,6 +57,8 @@ for f in range(len(truth)):
             continue  # hidden, so the overlay leaves it out
         feet = box.feet
         who = nearest(feet, truth[f])
+        if balls[f]["at"] < balls[f]["thrown"][0] + 0.1:
+            told[who["n"]] = line.name
         spots = view._ground.to_field(view._camera.fixed(line.points))
         if len(spots) > 10:
             # Where the line says the player will be, one second from the same moment.
@@ -91,6 +95,10 @@ for f in range(len(truth)):
                     np.hypot(*(pace(f, who["n"]) * tenths / 10 - real)),
                 )
             )
+    if f <= SNAP and view._ground is not None:  # where players really stand, through our camera
+        feet = view._camera.fixed([w["feet"] for w in truth[f]])
+        real = [w["yards"][0] for w in truth[f]]
+        stretch = np.polyfit(real, view._ground.to_field(feet)[:, 0], 1)[0]
     if view._ground is not None:
         for t in live:
             who = nearest(t.feet, truth[f])
@@ -118,6 +126,22 @@ for f in range(len(truth)):
                 )
             )
         name_of = ball["to"]
+
+# Route names when the ball is thrown, against what the true path to then looks like.
+over = SNAP + round((balls[-1]["thrown"][0] + 0.5) * fps)
+book, right = RouteBook(), []
+for n, said in told.items():
+    spots = np.array(
+        [next(w for w in people if w["n"] == n)["yards"] for people in truth[SNAP:over]]
+    )
+    times = np.arange(0, len(spots), fps / 10)
+    path = np.stack([np.interp(times, np.arange(len(spots)), c) for c in spots.T], 1)
+    if abs(path[0][1]) > 4.5 and said not in ("", "run", BLOCK):
+        names = {name: 1 / 13 for name in set(book.names) - {BLOCK}}
+        inside = -1 if path[0][1] > 0 else 1
+        true, chance = read_route(book, path - path[0], inside, names).routes[0]
+        right.append(said == true)
+        print(f"route of {n}: shown {said}, truly {true} ({chance:.0%})")
 print("thrown", balls[-1]["thrown"], "to", balls[-1]["to"])
 for row in log[::2]:
     print(*row)
@@ -141,5 +165,7 @@ print(
 near = [miss for _, miss in ball_miss if miss < 5]
 caught = [row for row in log if row[2] >= balls[-1]["thrown"][1]][:3]
 print("ball followed in", len(near), "frames. Marked at the catch:", [row[4] for row in caught])
+print(f"a yard downfield is read as {stretch:.2f} yards at the snap")
+assert 0.85 < stretch < 1.15
 assert len(near) >= 4 and any(row[4] == balls[-1]["to"] for row in caught)
 print(f"{name}: found the throw and the player who caught it")

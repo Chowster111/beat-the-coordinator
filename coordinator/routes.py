@@ -17,68 +17,95 @@ import numpy as np
 
 STEP = 0.1  # seconds between points on a route
 LONGEST = 4.5  # seconds
-AHEAD = 2.5  # seconds of route drawn in front of a player
+AHEAD = 3.0  # seconds of route drawn in front of a player
 BLOCK = "BLOCK"
 LINE_WIDTH = 6.5  # yards from one tackle to the other
 BLUR = 1.5  # yards players stray from a route that has just started
 KEEP = 1.6  # how much likelier another route must be before the name changes to it
-FAVOR = 2.0  # above 1, likelier routes count for more than their chance in the line
-SWAY = 0.3  # seconds for which current movement outweighs the route
+SWAY = 0.5  # seconds for which current movement outweighs the route
+CLOSE = 0.55  # how near the second likeliest route must be to the first to be drawn too
 FLIGHT = 0.7  # seconds a typical throw is in the air
+VARIANTS = 90  # ways to run each route that real movement is compared with
 
-# Corners of each route, as (yards downfield, yards toward the ball). Negative is outside.
-SHAPES: dict[str, list[list[tuple[float, float]]]] = {
-    "GO": [[(0, 0), (12, -1), (45, -3)], [(0, 0), (45, 0)], [(0, 0), (12, 1), (45, 4)]],
-    "POST": [[(0, 0), (11, 0), (40, 12)]],
-    "CORNER": [[(0, 0), (10, 0.5), (32, -14)]],
-    "IN/DIG": [[(0, 0), (11, 0), (12, 25)]],
-    "DEEP OUT": [[(0, 0), (11, 0), (11, -16)]],
-    "HITCH/CURL": [
-        [(0, 0), (6, 0), (5, 0.7)],
-        [(0, 0), (6, -1), (5, -1.5)],
-        [(0, 0), (5, 1.5), (5, 2.5)],
-        [(0, 0), (12, 0), (10, 1.5)],
+# Every route is two straight legs with a cut between them. Each row gives the least and most
+# of: yards to the cut, its direction, yards after the cut, its direction, and yards a second.
+# Directions are degrees from straight upfield. Positive turns toward the ball.
+ROUTES: dict[str, list[tuple]] = {
+    "GO": [((1, 20), (-30, 12), (40, 40), (0, 0), (6.5, 8.8))],  # second leg keeps going
+    "POST": [((8, 15), (-8, 10), (40, 40), (25, 50), (6.5, 8.5))],
+    "CORNER": [((8, 14), (-10, 15), (30, 30), (-60, -35), (6.0, 8.2))],
+    "IN/DIG": [((9, 16), (-10, 12), (25, 25), (72, 100), (6.0, 8.0))],
+    "DEEP OUT": [((9, 16), (-15, 15), (12, 12), (-105, -68), (6.0, 8.0))],
+    "QUICK OUT": [((2, 7), (-25, 25), (10, 10), (-100, -62), (5.0, 7.5))],
+    "SLANT": [((1.5, 6), (-10, 15), (25, 25), (35, 62), (5.5, 7.5))],
+    "SHALLOW CROSS/DRAG": [
+        ((0.5, 3), (0, 60), (30, 30), (68, 95), (5.5, 7.8)),
+        ((2, 5), (0, 35), (30, 30), (42, 68), (5.5, 7.8)),
     ],
-    "SLANT": [[(0, 0), (3, 0), (14, 16)]],
-    "QUICK OUT": [[(0, 0), (4.5, 0), (5, -14)]],
-    "SHALLOW CROSS/DRAG": [[(0, 0), (2, 1), (6, 28)]],
-    "SCREEN": [[(0, 0), (-1, 1.5)], [(0, 0), (-0.5, -3)]],
-    "SWING": [[(0, 0), (-0.5, -5), (3, -14)]],
-    "TEXAS/ANGLE": [[(0, 0), (4, -3), (12, 7)]],
-    "WHEEL": [[(0, 0), (1, -6), (35, -9)]],
-    BLOCK: [[(0, 0), (0.3, 0)], [(0, 0), (3, 1)]],
+    "HITCH/CURL": [  # turns back to face the passer
+        ((4, 8), (-35, 35), (1.5, 1.5), (130, 230), (5.0, 7.0)),
+        ((8, 14), (-30, 30), (2, 2), (130, 230), (5.5, 7.5)),
+    ],
+    "SCREEN": [((0.3, 2.5), (90, 270), (0.5, 0.5), (90, 270), (3.0, 5.0))],
+    "SWING": [
+        ((4, 8), (-115, -75), (14, 14), (-70, 0), (4.5, 7.0)),
+        ((1, 6), (75, 105), (14, 14), (70, 95), (4.5, 7.0)),
+    ],
+    "TEXAS/ANGLE": [((3, 6), (-75, -25), (14, 14), (35, 75), (4.5, 6.5))],
+    "WHEEL": [((4, 8), (-100, -55), (35, 35), (-15, 10), (5.0, 7.5))],
+    BLOCK: [
+        ((0, 1), (-60, 60), (0.3, 0.3), (-60, 60), (2.0, 4.0)),
+        ((1, 3.5), (-60, 60), (0.3, 0.3), (-60, 60), (3.0, 5.0)),
+    ],
 }
-ONLY_BACKS = {"SWING", "TEXAS/ANGLE", "WHEEL"}
-ONLY_WIDE = {"POST", "CORNER", "IN/DIG", "DEEP OUT"}
+WAIT = 0.0, 0.5  # seconds after the snap before someone gets going
+CUTS_AT_CATCH = ("IN/DIG", "DEEP OUT", "QUICK OUT", "HITCH/CURL")  # caught as deep as the cut
+STAYS_IN = {"back": 0.15, "tight": 0.12, "slot": 0.03, "wide": 0.02}  # blocks on a pass, assumed
 
 
-def run_route(corners: np.ndarray, pace: float) -> np.ndarray:
-    """Positions every STEP seconds. Players build up speed, then slow through sharp cuts."""
-    legs = np.diff(corners, axis=0)
-    lengths = np.linalg.norm(legs, axis=1)
-    ends = np.cumsum(lengths)
-    heading = legs / np.maximum(lengths, 1e-6)[:, None]
-    points, along, speed = [corners[0].astype(float)], 0.0, 0.0
-    for _ in range(round(LONGEST / STEP)):
-        speed = min(pace, speed + 6.0 * STEP)
-        for i, end in enumerate(ends[:-1]):
-            if along < end <= along + speed * STEP:
-                speed *= 0.55 + 0.45 * max(0.0, float(heading[i] @ heading[i + 1]))
-        along = min(ends[-1], along + speed * STEP)
-        points.append(np.array([np.interp(along, [0, *ends], corners[:, k]) for k in (0, 1)]))
-    return np.array(points)
+def run_routes(legs: np.ndarray) -> np.ndarray:
+    """Positions every STEP seconds for rows like those in ROUTES. Returns (rows, steps, 2).
+    A last column holds the seconds before they start. Players build up speed, then slow through sharp cuts.
+    """
+    first, turn, second, out, pace, wait = np.asarray(legs, float).T
+    one = np.stack([np.cos(np.radians(turn)), np.sin(np.radians(turn))], 1)
+    two = np.stack([np.cos(np.radians(out)), np.sin(np.radians(out))], 1)
+    kept = 0.55 + 0.45 * np.maximum(0.0, (one * two).sum(1))
+    along, speed = np.zeros(len(legs)), np.zeros(len(legs))
+    points = [np.zeros((len(legs), 2))]
+    for step in range(round(LONGEST / STEP)):
+        going = np.clip((step + 1) - wait / STEP, 0, 1)
+        speed = np.minimum(pace, speed + 6.0 * STEP * going)
+        cutting = (along < first) & (along + speed * STEP >= first)
+        speed = np.where(cutting, speed * kept, speed)
+        along = np.minimum(along + speed * STEP, first + second)
+        after = np.maximum(along - first, 0)
+        points.append(np.minimum(along, first)[:, None] * one + after[:, None] * two)
+    return np.stack(points, 1)
 
 
-def drawn_routes() -> tuple[list[str], np.ndarray]:
-    """Every route in SHAPES at several speeds and depths. Used to name real ones."""
-    names, paths = [], []
-    for name, shapes in SHAPES.items():
-        for shape in shapes:
-            for depth in (0.75, 1.0, 1.3):
-                for pace in (5.0, 6.5, 8.0):
-                    names.append(name)
-                    paths.append(run_route(np.array(shape, float) * depth, pace))
-    return names, np.array(paths)
+class RouteBook:
+    """Many ways to run each route, to compare real movement with."""
+
+    def __init__(self):
+        rng = np.random.default_rng(0)
+        names, kinds, legs = [], [], []
+        for name, versions in ROUTES.items():
+            for version in versions:
+                count = VARIANTS // len(versions)
+                rows = np.stack([rng.uniform(*span, count) for span in version], 1)
+                rows = np.c_[rows, rng.uniform(*WAIT, count)]
+                if name == "GO":
+                    rows[:, 3] = rows[:, 1]
+                if name == "HITCH/CURL":
+                    rows[:, 3] += rows[:, 1]
+                kinds += [len(legs)] * count
+                names += [name] * count
+                legs.append(rows)
+        self.names, self.kinds = np.array(names), np.array(kinds)
+        self.legs = np.concatenate(legs)
+        self.paths = run_routes(self.legs)
+        self.cut = self.legs[:, 0] * np.cos(np.radians(self.legs[:, 1]))  # yards downfield
 
 
 @dataclass
@@ -163,10 +190,7 @@ class Learned:
 
     def __init__(self, path: Path = Path(__file__).parent / "data" / "play_reader.json"):
         saved = json.loads(path.read_text())
-        self.names: list[str] = saved["names"]  # one per path
-        self.paths = np.array(saved["paths"]) / 10  # (paths, steps, 2), stored in tenths
-        self.common = np.array(saved["common"], float)  # how many real routes looked like it
-        self.backfield = np.array(saved["backfield"], bool)  # run from behind the line
+        self.book = RouteBook()
         self.pass_times: list[float] = saved["pass_times"]
         self.pass_weights = np.array(saved["pass_weights"])  # (times, features + 1)
         self.open_weight: float = saved["open_weight"]
@@ -175,67 +199,85 @@ class Learned:
 @dataclass
 class RouteGuess:
     routes: list[tuple[str, float]]  # name and chance, best first
-    path: np.ndarray  # where the player goes from here, every STEP seconds
+    path: np.ndarray  # where the player goes from here on the first, every STEP seconds
+    other: Optional[np.ndarray] = None  # the same on the second, while it is nearly as likely
 
 
 def read_route(
-    learned: Learned,
+    book: RouteBook,
     moved: np.ndarray,
     inside: int,
-    in_backfield: bool,
-    passing: float,
-    share: Optional[dict[str, float]] = None,
+    expected: dict[str, float],
+    stays: float = 0.0,
+    depths: Optional[dict[str, float]] = None,
     speed: Optional[np.ndarray] = None,
     current: Optional[str] = None,
+    first: Optional[str] = None,
+    missed: int = 0,
+    deep: float = 0.0,
 ) -> RouteGuess:
     """moved is where the player has gone since the snap, every STEP seconds, starting at 0.
-    inside is +1 or -1, the way toward the ball. share is how often this player runs each
-    route, when known. speed is a steadier reading than the last few steps of moved.
-    current is the route shown so far, which stays unless another is clearly likelier."""
-    names = np.array(learned.names)
-    weight = learned.common * np.where(learned.backfield == in_backfield, 1.0, 1e-4)
-    block = names == BLOCK
-    if share:
-        for name in set(learned.names) - {BLOCK}:
-            mine = names == name
-            weight[mine] *= (share.get(name, 0.0) + 0.01) / max(weight[mine].sum(), 1e-6)
-        weight[~block] *= learned.common[~block].sum() / weight[~block].sum()
-    stay = weight[block].sum() / weight.sum()
-    stay = 1 - passing * (1 - stay)  # on a run nobody runs a route
-    weight[block] *= stay / max(weight[block].sum(), 1e-9)
-    weight[~block] *= (1 - stay) / max(weight[~block].sum(), 1e-9)
+    inside is +1 or -1, the way toward the ball. expected is the chance of each route before
+    the snap, and stays the chance of running none. depths is where each is usually caught.
+    speed is a steadier reading than the last few steps of moved. current is the route shown
+    so far, which stays unless another is clearly likelier. first is the route to show
+    unless it has become far less likely than another. For someone first seen after the snap, moved starts there,
+    missed is how many steps that was, and deep how far downfield."""
+    flip = np.array([1, inside])
+    weight = np.zeros(len(book.names))
+    chances = {name: chance * (1 - stays) for name, chance in expected.items()}
+    chances[BLOCK] = stays
+    for name, chance in chances.items():
+        mine = book.names == name
+        likely = np.ones(mine.sum())
+        if depths and name in CUTS_AT_CATCH:
+            room = 1.0 + 0.25 * depths[name]
+            likely = np.exp(-0.5 * ((book.cut[mine] - depths[name]) / room) ** 2) + 1e-3
+        weight[mine] = chance * likely / likely.sum()
 
-    paths, now = learned.paths * [1, inside], len(moved) - 1
-    now = min(now, paths.shape[1] - 1)
-    moved = moved[: now + 1]
+    now = min(missed + len(moved) - 1, book.paths.shape[1] - 1)
+    moved = moved[: max(1, now - missed + 1)]
     drift = None
-    if now >= 3:
-        steps = np.arange(now + 1)
-        miss = ((paths[:, : now + 1] - moved) ** 2).sum(2)
+    if len(moved) > 3:
+        steps = np.arange(len(moved))
+        ran = book.paths[:, now - len(moved) + 1 : now + 1]
+        miss = ((ran - ran[:, :1] * (missed > 0) - moved * flip) ** 2).sum(2)
         room = (BLUR * (0.35 + 0.65 * np.minimum(steps * STEP, 2.0))) ** 2
         drift = (moved[-1] - moved[-4]) / (3 * STEP) if speed is None else speed
-        theirs = (paths[:, now] - paths[:, now - 3]) / (3 * STEP)
-        fit = -0.5 * (miss / room).mean(1) * min(2.0, 1 + now * 0.2)
-        fit -= 0.5 * ((theirs - drift) ** 2).sum(1)
+        theirs = (book.paths[:, now] - book.paths[:, now - 3]) / (3 * STEP)
+        fit = -0.5 * (miss / room).mean(1) * min(2.0, 1 + steps[-1] * 0.2)
+        fit -= 0.25 * ((theirs - drift * flip) ** 2).sum(1)
+        if missed:
+            fit -= 0.5 * ((ran[:, 0, 0] - 1 - deep) / 2.5) ** 2  # most line up a yard back
         weight = weight * np.exp(fit - fit.max())
     weight = weight / weight.sum()
 
-    chances = {name: float(weight[names == name].sum()) for name in set(learned.names)}
+    chances = {name: float(weight[book.names == name].sum()) for name in chances}
     routes = sorted(chances.items(), key=lambda item: -item[1])
     if current in chances and chances[current] * KEEP > routes[0][1]:
         routes.sort(key=lambda item: item[0] != current)
-    routes = routes[:3]
-    # One line through all the possible routes, weighted by chance. It misses by less than the
-    # likeliest route alone, and doesn't jump when two routes trade places.
-    favored = weight * np.array([chances[name] for name in names]) ** (FAVOR - 1)
-    return RouteGuess(routes, _ahead(paths, favored, now, drift) + moved[-1])
+    if chances.get(first, 0) > 0.3 * routes[0][1]:
+        routes.sort(key=lambda item: item[0] != first)
+    drawn = routes[:1]
+    if now * STEP < 1.2 and routes[1][1] > CLOSE * routes[0][1] and routes[1][0] != BLOCK:
+        drawn = routes[:2]
+    paths = run_routes(np.array([_typical(book, weight, name) for name, _ in drawn])) * flip
+    return RouteGuess(routes[:3], *(_ahead(path, now, drift) + moved[-1] for path in paths))
 
 
-def _ahead(paths: np.ndarray, weight: np.ndarray, now: int, drift) -> np.ndarray:
-    """The average way forward, starting out in the direction the player is moving."""
-    span = np.minimum(now + np.arange(round(AHEAD / STEP) + 1), paths.shape[1] - 1)
-    ahead = paths[:, span] - paths[:, [now]]
-    ahead = np.tensordot(weight / max(weight.sum(), 1e-12), ahead, 1)
+def _typical(book: RouteBook, weight: np.ndarray, name: str) -> np.ndarray:
+    """One way to run this route: the average depth, angles and pace of those that fit.
+    Averaging these, and not the paths themselves, keeps the cut sharp."""
+    mine = weight * (book.names == name)
+    kind = np.bincount(book.kinds, mine).argmax()
+    mine = np.where(book.kinds == kind, mine, 0)
+    return mine @ book.legs / mine.sum()
+
+
+def _ahead(path: np.ndarray, now: int, drift) -> np.ndarray:
+    """The rest of the route, starting out in the direction the player is moving."""
+    span = np.minimum(now + np.arange(round(AHEAD / STEP) + 1), len(path) - 1)
+    ahead = path[span] - path[now]
     if drift is None:
         return ahead
     trust = np.exp(-np.arange(len(ahead)) * STEP / SWAY)[:, None]

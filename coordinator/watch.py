@@ -39,6 +39,10 @@ class ShownPlayer:
     card: Optional[Card] = None
     route: list[tuple[float, float]] = field(default_factory=list)  # likely path from here
     route_name: str = ""
+    route_chance: float = 0.0
+    other: list[tuple[float, float]] = field(default_factory=list)  # nearly as likely
+    other_name: str = ""
+    other_chance: float = 0.0
     target: Optional[float] = None  # chance of getting the ball
     chosen: bool = False
 
@@ -56,9 +60,12 @@ class Shown:
     zones: dict[int, list[tuple[float, float]]] = field(default_factory=dict)  # outlines
 
 
+WORDS = {BLOCK: "", "IN/DIG": "dig", "SHALLOW CROSS/DRAG": "cross", "TEXAS/ANGLE": "angle"}
+
+
 def route_word(name: str) -> str:
     """How to say a route on screen. Blocking isn't a route."""
-    return "" if name == BLOCK else name.split("/")[0].lower()
+    return WORDS.get(name, name.split("/")[0].lower())
 
 
 class Watcher:
@@ -224,7 +231,12 @@ class Watcher:
         if line:
             shown.route = [tuple(p / size) for p in line.points]
             shown.route_name = route_word(line.name)
+            shown.route_chance = line.chance
             shown.target, shown.chosen = line.target, line.chosen
+            if line.other is not None:
+                shown.other = [tuple(p / size) for p in line.other]
+                second = next((r for r in line.routes if r[0] != line.name), ("", 0.0))
+                shown.other_name, shown.other_chance = route_word(second[0]), second[1]
         return shown
 
     def _moment(self, t: Track) -> Moment:
@@ -234,6 +246,7 @@ class Watcher:
         line = self._play.shown.lines.get(t.id)
         if line:
             now.route, now.route_chance = route_word(line.name), line.chance
+            now.others = [(route_word(n), c) for n, c in line.routes if n not in (line.name, BLOCK)]
             now.target = line.target
             if near := self._play.nearest_opponent(t.id):
                 other, now.space = near

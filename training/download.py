@@ -13,7 +13,7 @@ F = [
         ("weekly_rosters", "roster_weekly", Y),
         ("injuries", "injuries", Y),
         ("ftn_charting", "ftn_charting", range(2022, 2027)),
-        ("pbp_participation", "pbp_participation", range(2023, 2026)),
+        ("pbp_participation", "pbp_participation", [2017, *range(2023, 2026)]),
         ("stats_player", "stats_player_week", [2026]),
     )
     for y in ys

@@ -43,6 +43,7 @@ for play, d in t.groupby("playId"):
     names = people.drop_duplicates("nflId").set_index("nflId").displayName
     names = names[grid["x"].columns].values[attack]
     throw = next((events[e] for e in ("pass_forward", "pass_shovel") if e in events), None)
+    caught = next((events[e] for e in ("pass_arrived", "pass_outcome_caught") if e in events), None)
     ball = d[d.team == "ball"].set_index("frame.id")[["x", "y"]].reindex(grid.index)
     # The play description names the receiver, also on incomplete passes.
     target = None
@@ -59,6 +60,7 @@ for play, d in t.groupby("playId"):
             id=play, off=pos[:, attack], dfn=pos[:, ~attack], snap=snap, roles=roles, names=names,
             passed=pd.notna(row.PassResult), target=target, team=row.possessionTeam,
             ball=ball.values * way - origin,
+            arrives=int(caught - grid.index[0]) if caught is not None else None,
             throw=int(throw - grid.index[0]) if throw is not None else None,
         )  # fmt: skip
     )

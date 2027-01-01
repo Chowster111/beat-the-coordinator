@@ -30,6 +30,7 @@ class Moment:
     speed: Optional[float] = None  # yards a second
     route: str = ""
     route_chance: float = 0.0
+    others: list[tuple[str, float]] = field(default_factory=list)  # the next likeliest
     target: Optional[float] = None  # chance of getting the ball
     across: str = ""  # the opponent probably matched up with them
     nearest: str = ""  # the closest opponent, when their name is known
@@ -79,7 +80,10 @@ class CardMaker:
             what = "to run it" if now.route == "run" else "to get the ball"
             lines.append(f"{now.target:.0%} {what}")
         if now.route and now.route != "run":
+            others = " or ".join(f"{name} ({chance:.0%})" for name, chance in now.others[:2])
             lines.append(f"Looks like a {now.route} ({now.route_chance:.0%})")
+            if others and now.route_chance < 0.6:
+                lines.append(f"Could be a {others}")
         if now.space is not None:
             lines.append(
                 f"About {now.space:.0f} yards from {now.nearest or 'the nearest opponent'}"

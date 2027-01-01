@@ -32,6 +32,7 @@ from .watch import ShownPlayer, Watcher
 COLORS = (QColor("#ffd166"), QColor("#5cc8ff"))  # the lighter jerseys, the darker jerseys
 UNSURE = QColor("#d7dde3")
 ROUTE = QColor("#f4f7fa")
+FAINT = QColor(205, 215, 225, 190)  # the second likeliest route
 TARGET = QColor("#ff5fa2")  # the player most likely to get the ball
 BALL = QColor("#ff8c2e")
 INK = QColor("#e8ecef")
@@ -206,8 +207,8 @@ class BoxLayer(QWidget):
         if self.show_paths and player.target is not None:
             if player.chosen or player.target >= 0.1:
                 parts.append(f"{player.target:.0%}")
-            if player.route_name:
-                parts.append(player.route_name)
+            if player.route_name == "run":
+                parts.append("run")
         return " ".join(parts)
 
     def _route(self, painter: QPainter, player: ShownPlayer, box: QRectF) -> None:
@@ -216,31 +217,60 @@ class BoxLayer(QWidget):
         eased = self._eased.get(player.id)
         route = player.route if eased is None or len(eased[1]) < 2 else eased[1]
         start = QPointF(box.center().x(), box.bottom())
-        x0, y0 = route[0]
-        line = [start + QPointF((x - x0) * w, (y - y0) * h) for x, y in route]
-        if math.hypot(line[-1].x() - start.x(), line[-1].y() - start.y()) < 0.3 * box.height():
-            return  # staying put
+        tint = QColor(TARGET if player.chosen else ROUTE)
+        for points, name, chance, color, wide in (
+            (player.other, player.other_name, player.other_chance, FAINT, 1.4),
+            (route, player.route_name, player.route_chance, tint, 3.4 if player.chosen else 2.4),
+        ):
+            if len(points) < 2:
+                continue
+            x0, y0 = points[0]
+            line = [start + QPointF((x - x0) * w, (y - y0) * h) for x, y in points]
+            near = math.hypot(line[-1].x() - start.x(), line[-1].y() - start.y())
+            if near > 0.3 * box.height():
+                self._arrow(painter, line, color, wide)
+            if name and name != "run":
+                self._tag(painter, line, f"{name} {chance:.0%}", color)
+
+    @staticmethod
+    def _arrow(painter: QPainter, line: list[QPointF], color: QColor, wide: float) -> None:
         curve = QPainterPath(line[0])
         for a, b in zip(line[1:], line[2:]):  # bend through the points instead of joining them
             curve.quadTo(a, (a + b) / 2)
         curve.lineTo(line[-1])
-        tint = QColor(TARGET if player.chosen else ROUTE)
-        tint.setAlpha(235)
-        wide = 3.4 if player.chosen else 2.2
         painter.setBrush(Qt.NoBrush)
-        for color, width in ((QColor(0, 0, 0, 90), wide + 2), (tint, wide)):
-            painter.setPen(QPen(color, width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        for ink, width in ((QColor(0, 0, 0, 90), wide + 2), (color, wide)):
+            painter.setPen(QPen(ink, width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             painter.drawPath(curve)
-        tip, back = line[-1], line[max(0, len(line) - 6)]
+        tip = line[-1]  # a route that stops has its last points in one spot
+        back = next((p for p in reversed(line) if (tip - p).manhattanLength() > 8), line[0])
         way = tip - back
         length = math.hypot(way.x(), way.y())
         if length > 4:
             way = way / length
             side = QPointF(-way.y(), way.x())
             painter.setPen(Qt.NoPen)
-            painter.setBrush(tint)
-            reach = 9 if player.chosen else 7
+            painter.setBrush(color)
+            reach = 4 + 1.5 * wide
             painter.drawPolygon(QPolygonF([tip + way * reach, tip + side * 5, tip - side * 5]))
+
+    def _tag(self, painter: QPainter, line: list[QPointF], text: str, color: QColor) -> None:
+        """The route's name, just past the end of its line."""
+        font = QFont(self.font().family())
+        font.setPixelSize(12)
+        font.setBold(color != FAINT)
+        size = QFontMetricsF(font)
+        wide, tip = size.horizontalAdvance(text), line[-1]
+        right = tip.x() >= line[0].x()
+        x = tip.x() + 10 if right else tip.x() - 10 - wide
+        x = min(max(4.0, x), self.width() - wide - 4)
+        y = min(max(14.0, tip.y() + 4), self.height() - 6.0)
+        painter.setFont(font)
+        painter.setPen(QColor(0, 0, 0, 190))
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            painter.drawText(QPointF(x + dx, y + dy), text)
+        painter.setPen(color)
+        painter.drawText(QPointF(x, y), text)
 
     def _coverage(self, painter: QPainter, shown, age: float) -> None:
         """Zones as shaded patches, man coverage as a dotted tie to the receiver."""

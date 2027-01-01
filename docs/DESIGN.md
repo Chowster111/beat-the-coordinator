@@ -46,7 +46,8 @@ These are plain dataclasses in `models.py`, unless another file is named. They c
 | `ShownPlayer` (`watch.py`) | What the overlay draws for a player | box, velocity, label, ends, spread, card, route, target, chosen |
 | `ScoreGraphic` (`local.py`) | What was read from the score graphic | teams, scores, down, distance, quarter, clock |
 | `Roles` (`routes.py`) | Who lines up where | quarterback, line, receivers, backs |
-| `RouteGuess` (`routes.py`) | Where one receiver may run | likely routes, their chances, the path |
+| `RouteBook` (`routes.py`) | 90 versions of every route, each two straight legs and a cut | names, kinds, legs, paths, cut |
+| `RouteGuess` (`routes.py`) | Where one receiver may run | routes (names and chances), path, other (the second route's path) |
 | `PlayShown` (`playview.py`) | What the overlay draws for a play | lines, paths, passing, defense, ball, away, carrier |
 | `CoverageShown` (`coverage.py`) | The coverage to draw | words, man, guards, zones |
 | `Card` (`cards.py`) | One player's expandable card | title, brief, sections, alert |
@@ -90,7 +91,8 @@ Each class has one job. Most runs have one object of each class. `Track` has one
 | `Held`, `HeldWord` | `steady.py` | Keep numbers and words on screen from flickering | update |
 | `CoverageReader` | `coverage.py` | Predicts the coverage and where defenders go | chances, path |
 | `CardMaker` | `cards.py` | Builds a player's card from the game, season and matchup | make |
-| `Learned` | `routes.py` | Holds the route shapes and weights learned from tracking | |
+| `RouteCaller` | `route_calls.py` | Gives the chance of each route before the snap, and picks the whole team's routes together | chances, together, depth |
+| `Learned` | `routes.py` | Holds the route book and the weights learned from tracking | |
 | `FrameReader` | `vision.py` | Asks Claude about frames and counts the cost | before\_snap, after\_play |
 | `Watcher` | `watch.py` | Runs the picture side and writes results to the `Game` | step, read\_formation, apply\_formation, apply\_play |
 | `Overlay`, `Panel`, `BoxLayer`, `RegionPicker` | `overlay.py` | The floating windows | use, pin, pause, refresh |
@@ -130,7 +132,8 @@ Between detections, the overlay slides each box along at the player's current sp
 | `lineups.json` | Rosters with jersey numbers, routes and coverage results | nflverse rosters, snaps and participation |
 | `pool.npz` | Real plays for simulations, failures included | nflverse plays |
 | `motion.json` | Weights for the movement forecasts | One 2017 game of NFL Big Data Bowl tracking |
-| `play_reader.json` | Route shapes, and weights for run or pass and the target | The same game, 134 plays |
+| `route_calls.json` | Weights for the route each receiver runs, before the snap | 52,889 charted routes, 2023 to 2025 |
+| `play_reader.json` | Weights for run or pass and the target | The same 2017 game, 134 plays |
 | `coverage.json` | Weights for the coverage before the snap, and for defender paths | 2025 charted passes, and the same 2017 game |
 | `seasons.json` | Season and last game stats for 1,234 players | nflverse, through week 16 of 2026 |
 
@@ -146,7 +149,10 @@ The player detector (YOLOX), the speech model (Parakeet) and the jersey reader (
 | Movement, 1 second ahead | Typical miss 1.3 yards, against 1.5 for a straight line | Held-out plays from the one 2017 game |
 | Run or pass from movement | 81% right 0.6 seconds after the snap, 89% at 1.2 | Held-out plays from the same game |
 | Likeliest target | About 1 in 3 before the throw, 86% 0.4 seconds after it | 69 passes from the same game |
-| Route lines, 2 seconds ahead from before the snap | Average miss 4.9 yards, against 7.2 for a straight line | Held-out plays from the same game |
+| Route name before the snap, out of 13 | 25% right, in the top two 42%. Always saying the position's commonest: 22% and 37% | 17,324 charted routes from 2025 the model had not seen |
+| Route name from movement | 48% right 1 second after the snap, 65% at the throw, in the top two 84% | About 69 throws in the 2017 game, against the league's charting, with exact positions |
+| Route name from video, at the throw | 6 of 14 receivers | Two real plays acted out by the app's 3D players, each filmed at two frame rates |
+| Route lines, 2 seconds ahead from before the snap | Average miss 5.4 yards, against 7.2 for a straight line | The same 2017 game |
 | Man or zone, before the snap | 71% right, against 70% for always saying zone | 11,323 passes from 2025 the model had not seen |
 | Exact coverage, before the snap | 34% right, against 31% for always saying the commonest | The same passes |
 | Who guards whom | 53% right at the snap, 62% after 2 seconds | 79 passes from the 2017 game |
@@ -164,8 +170,11 @@ The player detector (YOLOX), the speech model (Parakeet) and the jersey reader (
 
 **Known limits:**
 
-- Route lines beat a straight line on real tracking, by less as the play goes on. On the app's own films they were worse than a straight line.
+- A route can't be known before the snap. The line shows the likeliest one, which is right about 1 time in 4. A thin line shows the second when it is nearly as likely.
+- Route shapes were written by hand and checked on one 2017 game, the only full tracking data that is public.
+- After the first second of a play, a named route's line misses by more yards than a straight line would. That is the cost of showing a real route.
+- On film, route names are weaker than on exact tracking, because players hide each other. The throw was missed in 3 of 4 readings of the two real plays.
 - Players bunched at the line of scrimmage often share a box or get none.
-- Yards on screen are estimated from player height, so speeds and paths are approximate.
+- Yards are measured from the field's yard lines (`field_lines.py`). When they can't be read, they are estimated from player height and are approximate.
 - Names need a readable jersey number and a current NFL roster. College and older games get boxes and paths only.
 - Some streaming apps black out screen capture. The app reports it and doesn't work around it.

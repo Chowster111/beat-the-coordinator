@@ -41,7 +41,9 @@ Some streaming apps show a black picture to screen capture. The app tells you wh
 
 ## Routes, coverage and ball
 
-- Before the snap, lines show where receivers and the running back are likely to go. They bend toward the new forecast as the play unfolds, along with the chance of a pass.
+- Before the snap, each receiver and running back gets the likeliest of 13 routes, such as a slant, an out or a post. The line is drawn in that route's shape, with its name and chance at the tip. A thin line shows the second likeliest.
+- The pick depends on where the player lines up, the down and distance, the coverage and the routes that player usually runs. During the play it is compared with how the player really moves, so the name, the chance and the line change.
+- Yards are measured from the field's own yard lines when they can be seen.
 - Coverage is predicted before the snap, as man or zone and the likeliest type. Shaded patches show zones, and dotted lines show who guards whom. Both follow the defenders during the play.
 - Pink corner brackets mark the likeliest target. After the throw, they follow the ball's flight to the receiver it is heading for.
 - An orange line traces the ball. It is solid where the ball was seen and dotted where its place is assumed.
@@ -76,8 +78,10 @@ It sends one still frame before a snap and five after the play. The panel shows 
 | Gain from the optimal call | about +0.07 points a play, give or take 0.03 | The same plays |
 | Movement, 1 second ahead | typical miss 1.3 yards, 1.5 for a straight line | Held-out plays from one 2017 game |
 | Run or pass from movement | 81% right 0.6 seconds after the snap, 89% at 1.2 | Held-out plays from one 2017 game |
-| Route lines before the snap | average miss 4.9 yards after 2 seconds, 7.2 for a straight line | The same game |
-| Route lines, 1 second into the play | average miss 2.7 yards after 1.5 seconds, 3.0 for a straight line | The same game |
+| Route name before the snap, out of 13 | 25% right, in the top two 42%. Always saying the position's commonest: 22% and 37% | 17,324 charted routes from 2025 the model had not seen |
+| Route name from movement | 48% right 1 second after the snap, 65% at the throw, in the top two 84% | About 69 throws in the 2017 game, against the league's charting, with exact positions |
+| Route name from video, at the throw | 6 of 14 receivers | Two real plays acted out by the app's 3D players, each filmed at two frame rates |
+| Route lines before the snap | average miss 5.4 yards after 2 seconds, 7.2 for a straight line | The same 2017 game |
 | Man or zone, before the snap | 71% right, 70% for always saying zone | 11,323 passes from 2025 the model had not seen |
 | Exact coverage, before the snap | 34% right, 31% for always saying the commonest. In the top two 60% | The same passes |
 | Who guards whom | 53% right at the snap, 62% after 2 seconds, judged by the nearest defender at the throw | 79 passes from the 2017 game |
@@ -94,15 +98,17 @@ The shipped models were then refit on all seasons, 2026 included.
 
 - It has not been used during a live game, on real broadcast video or on real broadcast sound.
 - Reading with Claude was tested with a stand-in for the API.
-- Routes were learned from 134 plays of one 2017 game, the only full tracking data that is public.
-- Route lines beat a straight line on real tracking, by less as the play goes on. On the app's own films they were worse than a straight line.
+- A route can't be known before the snap. The line shows the likeliest one, which is right about 1 time in 4. A thin line shows the second when it is nearly as likely.
+- Route shapes were written by hand and checked on one 2017 game, the only full tracking data that is public.
+- After the first second of a play, a named route's line misses by more yards than a straight line would. That is the cost of showing a real route.
+- On film, route names are weaker than on exact tracking, because players hide each other. The throw was missed in 3 of 4 readings of the two real plays.
 - Coverage before the snap is barely better than guessing. Defenses hide it well.
 - How coverage changes during the play could not be checked. No public data labels it moment by moment.
 - Today's stats were tested with one finished game's saved feed.
 - Jersey numbers were readable only from behind.
 - The overlay ran on a virtual Linux screen, not yet on Windows or macOS.
 - Players bunched at the line often share a box or get none.
-- Speeds and paths are estimated from how tall players look on screen.
+- Without visible yard lines, speeds and paths are estimated from how tall players look on screen.
 - Names cover current NFL rosters, from week 17 of 2026. Other football gets boxes and paths only.
 - Defender ratings barely predict later results, so matchup edges are small and don't affect the optimal call.
 - The optimal call leans on play-action for about half of snaps. Defenses would adjust to that.
@@ -132,6 +138,8 @@ Run from the repository root.
     python training/build_app.py     # lineups.json and pool.npz
     python training/train_motion.py  # motion.json
     python training/train_routes.py  # play_reader.json
+    python training/train_route_calls.py  # route_calls.json
+    python training/score_routes.py  # checks route names against the league's charting
     python training/train_coverage.py  # coverage.json
     python training/build_seasons.py   # seasons.json
 
@@ -140,10 +148,11 @@ The season and the replay week are set in the scripts. `training/graphics/` buil
 ## Test it
 
     python tests/test_listen.py
+    python tests/test_routes.py
     python tests/test_game.py        # these two need training/download.py first
     python tests/test_feed.py
 
-`test_pages.py` needs Chrome and Playwright. `test_ear.py` needs the speech model and clips from `make_speech_clips.py`. `test_local.py` checks the free reader, and `test_cards.py` the player cards. `test_tracking.py`, `test_playview.py`, `test_coverage.py`, `test_overlay.py` and `test_screen.py` need films made with `film_scene.py`.
+`test_pages.py` needs Chrome and Playwright. `test_ear.py` needs the speech model and clips from `make_speech_clips.py`. `test_local.py` checks the free reader, and `test_cards.py` the player cards. `test_tracking.py`, `test_playview.py`, `test_coverage.py`, `test_overlay.py` and `test_screen.py` need films made with `film_scene.py`. Its `real` option films a real 2017 play from tracking data.
 
 ## Credits
 
