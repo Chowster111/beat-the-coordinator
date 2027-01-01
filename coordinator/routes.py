@@ -18,6 +18,7 @@ import numpy as np
 STEP = 0.1  # seconds between points on a route
 LONGEST = 4.5  # seconds
 AHEAD = 3.0  # seconds of route drawn in front of a player
+WHOLE = 4.2  # seconds of it before the snap, enough to see every cut
 BLOCK = "BLOCK"
 LINE_WIDTH = 6.5  # yards from one tackle to the other
 BLUR = 1.5  # yards players stray from a route that has just started
@@ -60,6 +61,9 @@ ROUTES: dict[str, list[tuple]] = {
 }
 WAIT = 0.0, 0.5  # seconds after the snap before someone gets going
 CUTS_AT_CATCH = ("IN/DIG", "DEEP OUT", "QUICK OUT", "HITCH/CURL")  # caught as deep as the cut
+# After the cut: yards and direction. Some turn back to either side, so the average of all ways
+# to run them would fold onto the way out and look like a short straight line.
+HOOKS = {"HITCH/CURL": (3.0, 142.0), "SCREEN": (3.0, 95.0)}
 STAYS_IN = {"back": 0.15, "tight": 0.12, "slot": 0.03, "wide": 0.02}  # blocks on a pass, assumed
 
 
@@ -279,12 +283,16 @@ def _typical(book: RouteBook, weight: np.ndarray, name: str) -> np.ndarray:
     mine = weight * (book.names == name)
     kind = np.bincount(book.kinds, mine).argmax()
     mine = np.where(book.kinds == kind, mine, 0)
-    return mine @ book.legs / mine.sum()
+    legs = mine @ book.legs / mine.sum()
+    if name in HOOKS:
+        legs[2:4] = HOOKS[name]
+    return legs
 
 
 def _ahead(path: np.ndarray, now: int, drift) -> np.ndarray:
     """The rest of the route, starting out in the direction the player is moving."""
-    span = np.minimum(now + np.arange(round(AHEAD / STEP) + 1), len(path) - 1)
+    seconds = WHOLE if now == 0 else AHEAD
+    span = np.minimum(now + np.arange(round(seconds / STEP) + 1), len(path) - 1)
     ahead = path[span] - path[now]
     if drift is None:
         return ahead

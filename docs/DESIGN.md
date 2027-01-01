@@ -47,6 +47,9 @@ These are plain dataclasses in `models.py`, unless another file is named. They c
 | `ScoreGraphic` (`local.py`) | What was read from the score graphic | teams, scores, down, distance, quarter, clock |
 | `Roles` (`routes.py`) | Who lines up where | quarterback, line, receivers, backs |
 | `RouteBook` (`routes.py`) | 90 versions of every route, each two straight legs and a cut | names, kinds, legs, paths, cut |
+| `Look` (`route_calls.py`) | What the offense shows before the snap | people (backs and tight ends), gun |
+| `PastCalls` (`playbook.py`) | What the coordinator did in the same spot before | who, where, plays, passed, fields, routes |
+| `CallShown` (`playview.py`) | The likely play to show | plays, running, outside, look, past |
 | `RouteGuess` (`routes.py`) | Where one receiver may run | routes (names and chances), path, other (the second route's path) |
 | `PlayShown` (`playview.py`) | What the overlay draws for a play | lines, paths, passing, defense, ball, away, carrier |
 | `CoverageShown` (`coverage.py`) | The coverage to draw | words, man, guards, zones |
@@ -91,7 +94,8 @@ Each class has one job. Most runs have one object of each class. `Track` has one
 | `Held`, `HeldWord` | `steady.py` | Keep numbers and words on screen from flickering | update |
 | `CoverageReader` | `coverage.py` | Predicts the coverage and where defenders go. `lined_up` and `followed` measure how defenders stand and move, and `call` words the answer | chances, path |
 | `CardMaker` | `cards.py` | Builds a player's card from the game, season and matchup | make |
-| `RouteCaller` | `route_calls.py` | Gives the chance of each route before the snap, and picks the whole team's routes together | chances, together, depth |
+| `RouteCaller` | `route_calls.py` | Gives the chance of each route before the snap, from the coordinator, team, player, personnel and opposing coordinator | chances, history, depth |
+| `Playbook` | `playbook.py` | Looks up a coordinator's past calls in the same spot. `likely_plays` picks the named play whose routes fit best | past, pass\_chance |
 | `Learned` | `routes.py` | Holds the route book and the weights learned from tracking | |
 | `FrameReader` | `vision.py` | Asks Claude about frames and counts the cost | before\_snap, after\_play |
 | `Watcher` | `watch.py` | Runs the picture side and writes results to the `Game` | step, read\_formation, apply\_formation, apply\_play |
@@ -132,7 +136,8 @@ Between detections, the overlay slides each box along at the player's current sp
 | `lineups.json` | Rosters with jersey numbers, routes and coverage results | nflverse rosters, snaps and participation |
 | `pool.npz` | Real plays for simulations, failures included | nflverse plays |
 | `motion.json` | Weights for the movement forecasts | One 2017 game of NFL Big Data Bowl tracking |
-| `route_calls.json` | Weights for the route each receiver runs, before the snap | 52,889 charted routes, 2023 to 2025 |
+| `route_calls.json` | Weights for the route each receiver runs, and how often each coordinator, team and player used each route | 89,981 charted routes, 2021 to 2025, and estimates for 2026 |
+| `past_calls.json` | What all 32 current coordinators called, by personnel, formation, down and distance | nflverse plays since 2021, with a public table of who called them |
 | `play_reader.json` | Weights for run or pass and the target | The same 2017 game, 134 plays |
 | `coverage.json` | Weights for the coverage by situation, for man or zone by how defenders stand and move, and for defender paths | 2025 charted passes, and the same 2017 game with our own chart |
 | `seasons.json` | Season and last game stats for 1,234 players | nflverse, through week 16 of 2026 |
@@ -149,13 +154,13 @@ The player detector (YOLOX), the speech model (Parakeet) and the jersey reader (
 | Movement, 1 second ahead | Typical miss 1.3 yards, against 1.5 for a straight line | Held-out plays from the one 2017 game |
 | Run or pass from movement | 81% right 0.6 seconds after the snap, 89% at 1.2 | Held-out plays from the same game |
 | Likeliest target | About 1 in 3 before the throw, 86% 0.4 seconds after it | 69 passes from the same game |
-| Route name before the snap, out of 13 | 25% right, in the top two 42%. Always saying the position's commonest: 22% and 37% | 17,324 charted routes from 2025 the model had not seen |
-| Route name from movement | 48% right 1 second after the snap, 65% at the throw, in the top two 84% | About 69 throws in the 2017 game, against the league's charting, with exact positions |
+| Route name before the snap, out of 13 | 26% right, in the top three 56%. Without coordinator, team, defense and personnel: 25.5% and 55.5%. Always saying the position's commonest: 21% and 51% | 17,324 charted routes from 2025 the model had not seen |
+| Route name from movement | 46% right 1 second after the snap, 67% at the throw, in the top two 84% | About 69 throws in the 2017 game, against the league's charting, with exact positions |
 | Route name from video, at the throw | 16 of 30 receivers | Eight real plays acted out by the app's 3D players |
 | Man or zone from how defenders stand and move, 2 seconds after the snap | Says man on 51% of passes, right 94%. Says zone on 23%, right 87%. Not sure on the rest | 65 passes of the 2017 game, each scored by a reader that had not seen it. Charted by Claude from the players' paths, since nobody publishes labels |
 | The same at the snap | Says man on 37%, right 92%. Says zone on 23%, right 80% | The same passes |
-| Man or zone from video | 9 right, 1 wrong, 6 not sure | Eight real plays acted out by the app's 3D players, each read at two frame rates |
-| Route lines, 2 seconds ahead from before the snap | Average miss 5.4 yards, against 7.2 for a straight line | The same 2017 game |
+| Man or zone from video | 6 right, 0 wrong, 6 not sure | Six real plays acted out by the app's 3D players, each read at two frame rates |
+| Route lines, 2 seconds ahead from before the snap | Average miss 5.2 yards, against 7.3 for a straight line | The same 2017 game |
 | Man or zone, before the snap | 71% right, against 70% for always saying zone | 11,323 passes from 2025 the model had not seen |
 | Exact coverage, before the snap | 34% right, against 31% for always saying the commonest | The same passes |
 | Who guards whom | 53% right at the snap, 62% after 2 seconds | 79 passes from the 2017 game |
@@ -166,18 +171,20 @@ The player detector (YOLOX), the speech model (Parakeet) and the jersey reader (
 
 **Not tested yet:**
 
-- Real broadcast video or sound, and a live game
+- A real NFL broadcast, picture or sound, and a live game. Real footage so far is short college clips
+- The names of plays. Nobody publishes which play was called, so they are the app's own reading
 - A real Claude reply. Tests use a stand-in
 - The overlay on Windows or macOS. It ran on a virtual Linux screen
 
 **Known limits:**
 
-- A route can't be known before the snap. The line shows the likeliest one, which is right about 1 time in 4. A thin line shows the second when it is nearly as likely.
+- A route can't be known before the snap. The line shows the likeliest one, which is right about 1 time in 4. Coordinators vary their calls on purpose, so their history adds little.
+- The league's route charting for 2026 isn't out, so this season's routes are estimated from how deep and where each pass went, right about half the time.
 - Route shapes were written by hand and checked on one 2017 game, the only full tracking data that is public.
 - After the first second of a play, a named route's line misses by more yards than a straight line would. That is the cost of showing a real route.
 - On film, route names are weaker than on exact tracking, because players hide each other. The throw was missed in 9 of 10 readings of real plays.
 - Man or zone is learned from one 2017 game in which 68% of the charted passes were man. Teams disguise differently today, so expect it to be less accurate. Charted passes that were too short or mixed to label, 14 of 79, are left out of the scores.
 - Players bunched at the line of scrimmage often share a box or get none.
-- Yards are measured from the field's yard lines (`field_lines.py`). When they can't be read, they are estimated from player height and are approximate.
+- Yards are measured from the field's yard lines (`field_lines.py`). That needs a high, wide camera. Otherwise only boxes are drawn.
 - Names need a readable jersey number and a current NFL roster. College and older games get boxes and paths only.
 - Some streaming apps black out screen capture. The app reports it and doesn't work around it.

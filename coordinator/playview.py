@@ -13,13 +13,15 @@ from . import coverage, field_lines, routes
 from .coverage import AHEADS, CoverageReader, CoverageShown
 from .models import Coverage, Player, Situation
 from .motion import PAST, MotionModel
-from .route_calls import RouteCaller, lined_up
+from .playbook import PastCalls, Playbook, likely_plays, spots as places
+from .route_calls import Look, RouteCaller, lined_up
 from .routes import STEP, Learned, Roles
 from .steady import WOBBLE, Held, HeldWord, SmoothSpot, SteadyLine
 from .track import PLAYER_YARDS, PlayerTracker, Track
 
 LOWEST = 10.0  # yards up: routes can't be drawn for a camera lower than this
 FALL = 9.5  # yards a second, each second, as seen from a raised camera
+UNDER_CENTER = -3.0  # yards. A quarterback farther back is in the shotgun
 SWITCH = 1.25  # how much likelier another receiver must be before the highlight moves
 STAY = 0.5  # seconds a route name or the highlight stays put before the throw
 ZONE = 3.0, 4.5  # yards a zone defender is drawn covering, deep and across
@@ -181,6 +183,19 @@ class RouteLine:
     chosen: bool = False
     routes: list[tuple[str, float]] = field(default_factory=list)  # best three, with chances
     other: Optional[np.ndarray] = None  # the second of them, while it is nearly as likely
+    depth: Optional[int] = None  # yards downfield where the route cuts
+
+
+@dataclass
+class CallShown:
+    """Which play is likely, and what the one calling the plays did here before."""
+
+    plays: list[str]  # passing plays, likeliest first
+    running: float  # chance of a run
+    outside: bool  # where a run would go
+    look: Look
+    saw_quarterback: bool
+    past: Optional[PastCalls] = None
 
 
 @dataclass
@@ -194,6 +209,7 @@ class PlayShown:
     paths: dict[int, np.ndarray] = field(default_factory=dict)  # forecasts for everyone else
     defense: CoverageShown = field(default_factory=CoverageShown)
     carrier: Optional[int] = None  # box id, when the ball has been thrown or handed off
+    call: Optional[CallShown] = None  # before the snap
 
 
 class BallFinder:
@@ -304,6 +320,7 @@ class PlayView:
     def __init__(self, learned: Optional[Learned] = None):
         self.learned, self.motion = learned or Learned(), MotionModel()
         self.coverage, self.caller = CoverageReader(), RouteCaller()
+        self.playbook = Playbook()
         self.shown = PlayShown()
         self._clear()
 
@@ -534,7 +551,10 @@ class PlayView:
 
     def _read(self, tracks, players, now, before, route_names, target_share) -> PlayShown:
         roles, seconds = self._roles, None if self._snap is None else now - self._snap
+        look = self._look_of(players)
         passing = before
+        if self._situation is not None:
+            before = passing = self.playbook.pass_chance(before, self._situation, look)
         if seconds is not None:
             features = self._pass_signs()
             passing = routes.pass_chance(self.learned, before, seconds, features)
@@ -575,11 +595,20 @@ class PlayView:
             man = self.shown.defense.man if self.shown.defense.words else 0.3
             calls.append(
                 self.caller.chances(
-                    _group(player), self._start[r, 1], back, situation, man, habits, seconds or 0.0
-                )
+                    _group(player), self._start[r, 1], back, situation, man, habits,
+                    seconds or 0.0, look, player.name if player else "",
+                )  # fmt: skip
             )
         early = seconds is None and len(rows) <= 6
-        first = self.caller.together(calls, list(self._start[rows, 1])) if early else []
+        first = []
+        if early:
+            where = places(list(self._start[rows, 1]), [self._is_back(r) for r in rows])
+            plays = likely_plays(calls, where)
+            first = plays[0][1]
+            past = situation and self.playbook.past(situation, look)
+            names = [name for name, _ in plays[:3]]
+            saw = roles.quarterback is not None
+            shown.call = CallShown(names, 1 - said, self._outside > 0.5, look, saw, past or None)
         for r, expected, name in zip(rows, calls, first or [None] * len(rows)):
             i, across = self._order[r], self._start[r, 1]
             place = lined_up(across, self._is_back(r))
@@ -639,7 +668,7 @@ class PlayView:
             running = i == self._chosen and passing < 0.5 and self._is_back(r)
             points = None if running else self._steady(i, path, now, ROUTE_BLUR)
             other = None
-            if guess.other is not None and not running:
+            if guess.other is not None and not running and not early:
                 line = self._others.setdefault(i, SteadyLine(STEP, ROUTE_BLUR))
                 other = line.update(now, self._start[r] + guess.other, spot)
                 other = self._drawn(other)
@@ -656,8 +685,28 @@ class PlayView:
                 i == self._chosen,
                 [] if running else guess.routes,
                 other,
+                round(float(guess.path[:, 0].max())) if name in routes.CUTS_AT_CATCH else None,
             )
         return shown
+
+    def _look_of(self, players) -> Look:
+        """Who is on the field and how the quarterback stands, from where everyone lined up."""
+        roles, backs, tight = self._roles, 0, 0
+        for r in roles.runners:
+            if r >= len(self._start) or r in self._late:
+                continue
+            player = players.get(self._order[r])
+            if self._is_back(r):
+                backs += 1
+            elif player is not None:
+                tight += player.position == "TE"
+            else:
+                tight += lined_up(self._start[r, 1], False) == "tight"
+        q = roles.quarterback
+        gun = q is None or self._start[q, 0] < UNDER_CENTER
+        known = 4 <= len(roles.runners) <= 6
+        people = f"{min(backs, 2)}{min(tight, 3)}" if known else ""
+        return Look(people, "gun" if gun else "under")
 
     def _steady(self, i: int, path: np.ndarray, now: float, blur: float = 2.0) -> np.ndarray:
         """Ease a box's line toward this path. Returns pixels in the current frame."""

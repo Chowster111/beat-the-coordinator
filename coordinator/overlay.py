@@ -170,6 +170,8 @@ class BoxLayer(QWidget):
                 pointed = player.id
         if shown.coverage:
             self._call(painter, shown.coverage)
+        if drawing and shown.call:
+            self._play_call(painter, shown.call)
         if expanded:
             if pointed != self._pointed[0]:
                 self._pointed = pointed, now
@@ -232,7 +234,8 @@ class BoxLayer(QWidget):
             if near > 0.3 * box.height():
                 self._arrow(painter, line, color, wide)
             if name and name != "run":
-                self._tag(painter, line, f"{name} {chance:.0%}", color)
+                deep = f" at {player.depth}" if player.depth and points is route else ""
+                self._tag(painter, line, f"{name}{deep}, {chance:.0%}", color)
 
     @staticmethod
     def _arrow(painter: QPainter, line: list[QPointF], color: QColor, wide: float) -> None:
@@ -315,6 +318,26 @@ class BoxLayer(QWidget):
         painter.setPen(INK)
         painter.setFont(plain)
         painter.drawText(rect.adjusted(12 + wide, 0, 0, 0), Qt.AlignVCenter, rest.strip())
+
+    def _play_call(self, painter: QPainter, lines: list[str]) -> None:
+        """The likely play, and the past calls it rests on, above man or zone."""
+        strong, plain = QFont(self.font().family()), QFont(self.font().family())
+        strong.setPixelSize(18)
+        strong.setBold(True)
+        plain.setPixelSize(13)
+        fonts = [strong] + [plain] * (len(lines) - 1)
+        wide = max(QFontMetricsF(f).horizontalAdvance(t) for f, t in zip(fonts, lines)) + 24
+        tall = 34 + 19 * (len(lines) - 1)
+        rect = QRectF(8, self.height() - 52 - tall, wide, tall)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(21, 25, 30, 225))
+        painter.drawRoundedRect(rect, 4, 4)
+        y = rect.top() + 23
+        for font, text in zip(fonts, lines):
+            painter.setFont(font)
+            painter.setPen(TARGET if font is strong else INK)
+            painter.drawText(QPointF(rect.left() + 12, y), text)
+            y += 19
 
     def _target_box(self, painter: QPainter, box: QRectF) -> None:
         """Corner brackets around the likely target, so it stands out without its color."""

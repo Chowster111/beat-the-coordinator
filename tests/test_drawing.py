@@ -30,6 +30,7 @@ def picture(phase: str, lines: bool, words: str = "MAN 80%, likeliest Cover 1") 
     shown = Shown(float("inf"), [receiver, defender], phase, coverage=words)
     if lines:
         receiver.route, receiver.route_name = [(0.22, 0.7), (0.3, 0.4), (0.6, 0.3)], "slant"
+        shown.call = ["Likely pass, 60%: mesh", "Or stick or smash"]
         receiver.other = [(0.22, 0.7), (0.3, 0.4), (0.3, 0.1)]
         defender.ends = [(0.22, 0.4), (0.5, 0.35)]
         shown.guards, shown.zones = {2: 1}, {2: [(0.6, 0.6), (0.8, 0.6), (0.7, 0.9)]}

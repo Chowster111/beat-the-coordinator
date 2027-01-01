@@ -53,7 +53,6 @@ for name, least in (("SLANT", 25), ("IN/DIG", 60), ("QUICK OUT", 55), ("POST", 1
 s = Situation("CIN", "BAL", 3, 12, 50, 2, "8:00")
 chances = [caller.chances("rec", y, False, s) for y in (-20, -12, -6, 20)]
 assert all(abs(sum(c.values()) - 1) < 1e-6 for c in chances)
-together = caller.together(chances, [-20, -12, -6, 20])
-print("3rd and 12:", together)
-assert len(set(together)) > 1
+curl = read_route(book, np.zeros((1, 2)), 1, flat, first="HITCH/CURL").path
+assert curl[:, 0].max() > curl[-1, 0] + 1 and curl[-1, 1] > 1, "the hook has to show"
 assert caller.depth("HITCH/CURL", s) > 4 and STEP == 0.1

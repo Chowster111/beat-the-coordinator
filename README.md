@@ -41,8 +41,10 @@ Some streaming apps show a black picture to screen capture. The app tells you wh
 
 ## Routes and coverage
 
-- Before the snap, each receiver and running back gets the likeliest of 13 routes, such as a slant, an out or a post. The line is drawn in that route's shape, with its name and chance at the tip. A thin line shows the second likeliest.
-- The pick depends on where the player lines up, the down and distance, the coverage and the routes that player usually runs. During the play it is compared with how the player really moves, so the name, the chance and the line change.
+- Before the snap, each receiver and running back gets the likeliest of 13 routes, such as a slant, an out or a post. The whole route is drawn with its real cut, and its name, depth and chance at the tip.
+- The pick rests on past NFL games: what the coordinator now calling the plays called before, for any team, since 2021; what this team throws to this season; who is on the field (backs and tight ends) and whether the quarterback is in the shotgun; the player's own routes, also under this coordinator; the other team's defensive coordinator; and the down, distance and coverage.
+- The routes are chosen together, so they make up one common play such as mesh or smash. A box in the corner names it, with what this coordinator did in the same spot before.
+- Play names are the app's own reading. Nobody publishes which play was called. During the play it is compared with how the player really moves, so the name, the chance and the line change.
 - Yards are measured from the field's own paint: yard lines, hash marks and the sideline. Routes are drawn only when that works, which takes a high, wide view such as the main broadcast camera. From low or close cameras you get boxes only.
 - Officials and people on the sideline are left out.
 - A label in the corner says man or zone, with the likeliest type. It uses the situation, how close defenders stand to the receivers, how deep the safeties are and, after the snap, how closely defenders stay with the receiver they lined up on. It says "not sure" unless man reaches 60% or zone 80%.
@@ -80,8 +82,8 @@ It sends one still frame before a snap and five after the play. The panel shows 
 | Gain from the optimal call | about +0.07 points a play, give or take 0.03 | The same plays |
 | Movement, 1 second ahead | typical miss 1.3 yards, 1.5 for a straight line | Held-out plays from one 2017 game |
 | Run or pass from movement | 81% right 0.6 seconds after the snap, 89% at 1.2 | Held-out plays from one 2017 game |
-| Route name before the snap, out of 13 | 25% right, in the top two 42%. Always saying the position's commonest: 22% and 37% | 17,324 charted routes from 2025 the model had not seen |
-| Route name from movement | 48% right 1 second after the snap, 65% at the throw, in the top two 84% | About 69 throws in the 2017 game, against the league's charting, with exact positions |
+| Route name before the snap, out of 13 | 26% right, in the top three 56%. Without coordinator, team, defense and personnel: 25.5% and 55.5%. Always saying the position's commonest: 21% and 51% | 17,324 charted routes from 2025 the model had not seen |
+| Route name from movement | 46% right 1 second after the snap, 67% at the throw, in the top two 84% | About 69 throws in the 2017 game, against the league's charting, with exact positions |
 | Route name from video, at the throw | 16 of 30 receivers | Eight real plays acted out by the app's 3D players |
 | Man or zone from how defenders stand and move, 2 seconds after the snap | Says man on 51% of passes, right 94%. Says zone on 23%, right 87%. Not sure on the rest | 65 passes of the 2017 game, each scored by a reader that had not seen it. Charted by Claude from the players' paths, since nobody publishes labels |
 | The same at the snap | Says man on 37%, right 92%. Says zone on 23%, right 80% | The same passes |
@@ -106,7 +108,9 @@ The shipped models were then refit on all seasons, 2026 included.
 - It has not been used during a live game, on a real NFL broadcast or on real broadcast sound. On real footage it has seen only short college clips filmed from the stands.
 - On those clips the highlighted target during a pass was usually wrong, and the throw was not noticed.
 - Reading with Claude was tested with a stand-in for the API.
-- A route can't be known before the snap. The line shows the likeliest one, which is right about 1 time in 4. A thin line shows the second when it is nearly as likely.
+- A route can't be known before the snap. The line shows the likeliest one, which is right about 1 time in 4. Coordinators vary their calls on purpose, so their history adds less than you might expect.
+- The routes of 2026 come out after the season. Until then this season's are estimated from how deep and where each pass went, which names the right route about half the time.
+- Coordinators in their first year of calling plays have only this season behind them.
 - Route shapes were written by hand and checked on one 2017 game, the only full tracking data that is public.
 - After the first second of a play, a named route's line misses by more yards than a straight line would. That is the cost of showing a real route.
 - On film, route names are weaker than on exact tracking, because players hide each other. The throw was missed in 9 of 10 readings of real plays.
@@ -147,7 +151,8 @@ Run from the repository root.
     python training/build_app.py     # lineups.json and pool.npz
     python training/train_motion.py  # motion.json
     python training/train_routes.py  # play_reader.json
-    python training/train_route_calls.py  # route_calls.json
+    python training/train_route_calls.py  # route_calls.json. With --score, how well it does on 2025
+    python training/build_past_calls.py   # past_calls.json
     python training/score_routes.py  # checks route names against the league's charting
     python training/train_coverage.py  # coverage.json
     python training/build_seasons.py   # seasons.json
@@ -159,6 +164,7 @@ The season and the replay week are set in the scripts. `training/graphics/` buil
     python tests/test_listen.py
     python tests/test_routes.py
     python tests/test_field.py
+    python tests/test_playbook.py
     python tests/test_game.py        # these two need training/download.py first
     python tests/test_feed.py
 

@@ -13,7 +13,7 @@ F = [
         ("weekly_rosters", "roster_weekly", Y),
         ("injuries", "injuries", Y),
         ("ftn_charting", "ftn_charting", range(2022, 2027)),
-        ("pbp_participation", "pbp_participation", [2017, *range(2023, 2026)]),
+        ("pbp_participation", "pbp_participation", [2017, *range(2021, 2026)]),
         ("stats_player", "stats_player_week", [2026]),
     )
     for y in ys
@@ -41,6 +41,10 @@ if __name__ == "__main__":
     get(
         "https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary?event=401873155",
         "data/espn_401873155.json",
+    )
+    get(  # who called the plays in every game, kept by Sam Hoppen
+        "https://raw.githubusercontent.com/samhoppen/NFL_public/main/data/all_playcallers.csv",
+        "data/all_playcallers.csv",
     )
     os.makedirs("data/track", exist_ok=True)
     get(

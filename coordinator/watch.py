@@ -15,7 +15,7 @@ from .cards import Card, CardMaker, Moment
 from .detect import MODEL_FILE, PlayerDetector
 from .game import Game, HeldLook, Setting, facts_of
 from .models import CALLS, Player, PlayRecord, Situation
-from .playview import PlayShown, PlayView
+from .playview import CallShown, PlayShown, PlayView
 from .routes import BLOCK
 from .screen import PictureSource, PlayClock
 from .track import PlayerTracker, Track
@@ -40,6 +40,7 @@ class ShownPlayer:
     route: list[tuple[float, float]] = field(default_factory=list)  # likely path from here
     route_name: str = ""
     route_chance: float = 0.0
+    depth: Optional[int] = None  # yards downfield where the route cuts
     other: list[tuple[float, float]] = field(default_factory=list)  # nearly as likely
     other_name: str = ""
     other_chance: float = 0.0
@@ -57,6 +58,7 @@ class Shown:
     coverage: str = ""  # what the defense looks like, in words
     guards: dict[int, int] = field(default_factory=dict)  # defender's box to receiver's box
     zones: dict[int, list[tuple[float, float]]] = field(default_factory=dict)  # outlines
+    call: list[str] = field(default_factory=list)  # the likely play and where it comes from
 
 
 WORDS = {BLOCK: "", "IN/DIG": "dig", "SHALLOW CROSS/DRAG": "cross", "TEXAS/ANGLE": "angle"}
@@ -65,6 +67,24 @@ WORDS = {BLOCK: "", "IN/DIG": "dig", "SHALLOW CROSS/DRAG": "cross", "TEXAS/ANGLE
 def route_word(name: str) -> str:
     """How to say a route on screen. Blocking isn't a route."""
     return WORDS.get(name, name.split("/")[0].lower())
+
+
+def call_words(call: CallShown) -> list[str]:
+    """The likely play, then what the one calling the plays did in the same spot before."""
+    first, *rest = call.plays
+    if call.running >= 0.5:
+        lines = [f"Likely {'outside' if call.outside else 'inside'} run, {call.running:.0%}"]
+        lines.append(f"If it's a pass: {first.lower()}, then {rest[0].lower()}")
+    else:
+        lines = [f"Likely pass, {1 - call.running:.0%}: {first.lower()}"]
+        lines.append("Or " + " or ".join(name.lower() for name in rest))
+    if past := call.past:
+        lines.append(
+            f"{past.who}, {past.where}: passed on {past.passed:.0%} of {past.plays:,} plays"
+        )
+        most = ", ".join(f"{route_word(name)} {share:.0%}" for name, share in past.routes)
+        lines.append(f"Threw most to: {most}")
+    return lines
 
 
 class Watcher:
@@ -159,6 +179,7 @@ class Watcher:
                     i: [(x / width, y / height) for x, y in outline]
                     for i, outline in play.defense.zones.items()
                 },
+                call_words(play.call) if play.call and self._clock.phase == "set" else [],
             )
         if self._clock.phase == "live":
             self._play_frames.append(frame)
@@ -173,7 +194,7 @@ class Watcher:
 
     def _follow_play(self, frame: np.ndarray, now: float) -> PlayShown:
         before = self.game.prediction if self.game else None
-        return self._play.update(
+        play = self._play.update(
             frame,
             self._tracker,
             self._clock.phase,
@@ -187,6 +208,12 @@ class Watcher:
             self.game.coverage if self.game and self.game.coverage_source != "assumed" else None,
             before.chances[1] / max(before.chances[0] + before.chances[1], 1e-6) if before else 0.4,
         )
+        game, call = self.game, play.call
+        if game and game.pending and call and call.saw_quarterback:
+            if "shotgun" not in game.cues.known():
+                gun = float(call.look.gun == "gun")
+                game.observe({"shotgun": gun, "under": 1 - gun}, None, [], "video")
+        return play
 
     def _target_share(self, player: Player) -> float:
         """Share of the team's throws that go to this player."""
@@ -230,6 +257,7 @@ class Watcher:
             shown.route = [tuple(p / size) for p in line.points]
             shown.route_name = route_word(line.name)
             shown.route_chance = line.chance
+            shown.depth = line.depth
             shown.target, shown.chosen = line.target, line.chosen
             if line.other is not None:
                 shown.other = [tuple(p / size) for p in line.other]
