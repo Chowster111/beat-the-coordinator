@@ -10,7 +10,8 @@ import numpy as np
 
 sys.path.insert(0, ".")
 from coordinator import playview, track  # noqa: E402
-from coordinator.coverage import KINDS, MAN, CoverageReader, in_coverage, who_guards  # noqa: E402
+from coordinator.coverage import KINDS, MAN, CoverageReader, call, followed  # noqa: E402
+from coordinator.coverage import in_coverage, lined_up, who_guards  # noqa: E402
 from coordinator.detect import PlayerDetector  # noqa: E402
 from coordinator.models import Situation  # noqa: E402
 from coordinator.playview import PlayView  # noqa: E402
@@ -28,6 +29,16 @@ def man(*args, **more):
 
 
 assert man(goal_line) > man(open_field) + 0.15
+# Tight and copied step for step, against loose, two deep and left alone.
+gaps = np.array([[1.5, 0.5], [2, -0.5], [3, 1], [1, 0]])
+went = np.array([[8, 3], [7, -4], [6, 5], [9, 0.0]])
+tight = np.r_[lined_up(gaps, 1), followed(gaps, went, went * 0.95)]
+loose = np.r_[lined_up(gaps + [5, 2], 2), followed(gaps + [5, 2], went, went * 0)]
+chase = {"signs": tight, "seconds": 2.0}
+sit = {"signs": loose, "seconds": 2.0}
+assert man(open_field, **chase) > 0.6 > 0.2 > man(open_field, **sit)
+assert call(reader.chances(open_field, **chase))[0].startswith("MAN")
+assert call(reader.chances(open_field, **sit))[0].startswith("ZONE")
 assert man(open_field, told="man") > 0.9 > 0.1 > man(open_field, told="zone")
 assert KINDS[reader.chances(open_field, deep=1, dropped=3).argmax()] == "Cover 3"
 assert KINDS[reader.chances(open_field, deep=2, dropped=4).argmax()] == "Cover 4"
@@ -69,3 +80,18 @@ for told in ("man", "zone"):
             f" {len(d.guards)} pairs, {len(d.zones)} zones, {len(shown.paths)} other paths"
         )
         assert len(d.guards if told == "man" else d.zones) >= 3
+
+# Real plays from 2017, acted out by the app's players. The first is man and the second zone
+# on our chart. Once the play is under way, the call is right and never the opposite.
+for name, truth, wrong in (("m_1130", "MAN", "ZONE"), ("z_2058", "ZONE", "MAN")):
+    film = cv2.VideoCapture(f"data/{name}.mp4")
+    tracker, clock, view, said = PlayerTracker(), PlayClock(), PlayView(), []
+    for f in range(66):
+        frame = film.read()[1]
+        tracker.update(frame, detector.find(frame, tracker.crowd()), f / fps)
+        clock.update(tracker.speeds(), f / fps, tracker.scene_cut)
+        shown = view.update(frame, tracker, clock.phase, f / fps, situation=open_field)
+        if shown.seconds and shown.defense.words:
+            said.append(shown.defense.words)
+    print(f"{name}, {truth.lower()} on the chart: {said[-1]}")
+    assert said[-1].startswith(truth) and not any(words.startswith(wrong) for words in said)

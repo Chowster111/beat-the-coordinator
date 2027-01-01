@@ -26,6 +26,14 @@ SHRINK = 150  # plays of league average mixed into a team's habits
 NOWS = (0.0, 0.5, 1.0, 1.5, 2.0)  # seconds after the snap with their own weights
 AHEADS = (0.5, 1.0, 1.5, 2.0)  # seconds forecast
 FRONT = 2.8, 7.0  # defenders nearer the ball than this, deep and across, rush the passer
+PRESS = 3.5  # yards off a receiver that count as up close
+# Middle values of the tells: share up close, yards off, yards to the side, deep
+# safeties, share within 3 yards now, yards apart now, copying (0 is perfect) and how much of a sideways move is matched.
+TYPICAL = np.array([0.5, 4.0, 2.0, 1.5, 0.5, 3.5, 0.7, 0.6])
+TELL_TIMES = (0.0, 0.5, 1.0, 1.5, 2.0, 2.5)
+# Chance needed to call man or zone. Zone needs more, because seven plays in ten are zone anyway.
+SURE = {"MAN": 0.6, "ZONE": 0.8}
+STILL = 0.07  # less is needed to keep saying what was said before
 FAR = 30.0  # cost in yards of a pairing that can't be
 
 
@@ -84,15 +92,47 @@ def follow_features(start, moved, speed, receiver, receiver_speed) -> tuple[np.n
     return np.array([*row, *moved * flip, *speed * flip, *gap, *theirs]), side
 
 
-def mirroring(pairs: list[tuple[np.ndarray, np.ndarray]]) -> Optional[float]:
-    """How closely defenders copy the receivers they are on, from both moves since the snap.
-    0 is a perfect copy and 1 is standing still."""
-    misses = [
-        np.linalg.norm(mine - theirs) / np.linalg.norm(theirs)
-        for mine, theirs in pairs
-        if np.linalg.norm(theirs) > 3
-    ]
-    return float(np.median(misses)) if len(misses) >= 2 else None
+def lined_up(gaps: np.ndarray, deep: int) -> np.ndarray:
+    """The tells before the snap: how close defenders stand to the receivers they are on.
+    gaps is from each receiver to that defender, in yards downfield and across, and deep how
+    many safeties are deep."""
+    safeties = min(deep, 3) - TYPICAL[3]
+    if len(gaps) < 2:
+        return np.array([0, 0, 0, safeties])
+    off, across = gaps[:, 0], np.abs(gaps[:, 1])
+    near = np.array([np.mean(off < PRESS), np.median(off), np.median(across)]) - TYPICAL[:3]
+    return np.r_[near, safeties]
+
+
+def followed(gaps: np.ndarray, theirs: np.ndarray, mine: np.ndarray) -> np.ndarray:
+    """The tells during the play: how close defenders stay to the receiver they lined up on,
+    and how well they copy them. theirs and mine are both moves since the snap."""
+    out = np.zeros(4)
+    if len(gaps) < 2:
+        return out
+    apart = np.linalg.norm(gaps + mine - theirs, axis=1)
+    out[:2] = np.array([np.mean(apart < 3), np.median(apart)]) - TYPICAL[4:6]
+    went, across = np.linalg.norm(theirs, axis=1), np.abs(theirs[:, 1])
+    copy = np.linalg.norm(mine - theirs, axis=1)[went > 2] / went[went > 2]
+    if len(copy):
+        out[2] = np.median(np.minimum(copy, 2)) - TYPICAL[6]
+    side = mine[across > 2, 1] / theirs[across > 2, 1]
+    if len(side):
+        out[3] = np.median(np.clip(side, -1, 1.5)) - TYPICAL[7]
+    return out
+
+
+def call(chances: np.ndarray, before: str = "") -> tuple[str, float]:
+    """What to say about the coverage, and the chance of man. before is what was said last."""
+    man = float(sum(c for c, k in zip(chances, KINDS) if k in MAN))
+    for side, chance in (("MAN", man), ("ZONE", 1 - man)):
+        if chance >= SURE[side] - STILL * before.startswith(side):
+            alike = [k for k in range(len(KINDS)) if (KINDS[k] in MAN) == (side == "MAN")]
+            return (
+                f"{side} {chance:.0%}, likeliest {KINDS[max(alike, key=lambda k: chances[k])]}",
+                man,
+            )
+    return f"Man or zone: not sure ({man:.0%} man)", man
 
 
 @dataclass
@@ -112,18 +152,20 @@ class CoverageReader:
         self._habits = {team: np.array(row) for team, row in saved["habits"].items()}
         self._league = np.array(saved["league"])
         self._follow = np.array(saved["follow"])  # (nows, guarding or free, features, outputs)
-        self._copying = saved["copying"]  # mean and spread of mirroring in man, then in zone
+        self._tells = np.array(saved["tells"])  # (times, a start and a weight for each tell)
 
     def chances(
         self,
         s: Optional[Situation],
         deep: Optional[int] = None,
         dropped: Optional[int] = None,
-        mirrored: Optional[float] = None,
+        signs: Optional[np.ndarray] = None,
+        seconds: float = 0.0,
         told: Optional[Coverage] = None,
     ) -> np.ndarray:
         """Chance of each of KINDS. deep is how many safeties line up deep, and dropped how
-        many defenders are deep once the play is under way. told is what the announcer said
+        many defenders are deep once the play is under way. signs comes from
+        lined_up and followed. told is what the announcer said
         or you entered."""
         odds = np.log(self._league)
         if s is not None:
@@ -137,16 +179,20 @@ class CoverageReader:
             )
             odds = row @ self._weights + self._start
         man = np.array([k in MAN for k in KINDS])
+        before = np.exp(odds - odds.max())
         if deep is not None:
             fits = np.array([LINED_UP[k] == min(deep, 2) for k in KINDS])
             odds = odds + np.log(np.where(fits, SHOWS, (1 - SHOWS) / 2))
         if dropped is not None:
             gap = np.array([DROPPED[k] - min(dropped, 4) for k in KINDS])
             odds = odds - 0.5 * (gap / 1.1) ** 2
-        if mirrored is not None:
-            (a, b), (c, d) = self._copying
-            change = ((mirrored - c) / d) ** 2 / 2 - ((mirrored - a) / b) ** 2 / 2 + np.log(d / b)
-            odds = odds + man * np.clip(change, -2, 2)
+        # How deep the safeties are is also one of the signs, which say man or zone. So up to
+        # here it only picks among the man coverages, and among the zones.
+        for side in (man, ~man):
+            odds[side] += np.log(before[side].sum() / np.exp(odds[side]).sum())
+        if signs is not None:
+            lean = self._tells @ np.r_[1.0, signs]
+            odds = odds + man * np.clip(np.interp(seconds, TELL_TIMES, lean), -3, 3)
         if told:
             odds = odds + 4.0 * (man == (told == "man"))
         chance = np.exp(odds - odds.max())

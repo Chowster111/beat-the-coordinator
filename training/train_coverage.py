@@ -2,11 +2,13 @@
 
 Two parts. The chance of each coverage before the snap comes from every pass play charted
 in 2025. Where defenders go and whom they follow comes from Chiefs at Patriots, September
-7, 2017, the one game with public tracking. Its plays have no coverage labels.
+7, 2017, the one game with public tracking. Nobody publishes coverage
+labels for it, so man or zone is learned from our own chart (coverage_chart.py).
 """
 
 import json
 import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -14,7 +16,9 @@ from sklearn.linear_model import LogisticRegression
 
 sys.path.insert(0, ".")
 from coordinator import coverage as C  # noqa: E402
-from tracked_plays import fold, plays  # noqa: E402
+from coordinator.models import Situation  # noqa: E402
+from coverage_chart import CHART  # noqa: E402
+from tracked_plays import fold, info, plays  # noqa: E402
 
 KIND = {
     "COVER_0": "Cover 0", "COVER_1": "Cover 1", "2_MAN": "2-man", "COVER_2": "Cover 2",
@@ -89,7 +93,7 @@ for low, high in ((0, 0.2), (0.2, 0.35), (0.35, 0.5), (0.5, 1)):
 model, (latest, league) = fit(d, habits(d)), habits(d)
 
 # ---- who guards whom, and where defenders go -------------------------------
-rows, right, copies = [], [], []
+rows, right = [], []
 for n, p in enumerate(plays):
     if not p["passed"]:
         continue
@@ -109,12 +113,6 @@ for n, p in enumerate(plays):
         back = max(0, f - 3)
         v_off = (off[f] - off[back]) / 0.3 if f else np.zeros_like(off[0])
         v_dfn = (dfn[f] - dfn[back]) / 0.3 if f else np.zeros_like(dfn[0])
-        if now == 1.5:
-            copies.append(
-                C.mirroring(
-                    [(dfn[f, g] - dfn[0, g], off[f, r] - off[0, r]) for r, g in pairs.items()]
-                )
-            )
         for g in np.flatnonzero(covering):
             r = of.get(g)
             row, side = C.follow_features(
@@ -162,30 +160,93 @@ scored = pd.DataFrame(scored, columns=["after_snap", "ahead", "line", "straight"
 print("defender lines, average miss in yards, on plays left out")
 print(scored.groupby(["after_snap", "ahead"]).mean().round(2).to_string())
 
-# No labels here, so split the plays in two by how closely defenders copied receivers, with
-# the league's rate of man coverage as the share of the closer group.
-copies = np.sort([c for c in copies if c is not None])
-share = league[[k in C.MAN for k in kinds]].sum()
-part = np.array(
-    [[np.quantile(copies, share / 2), 0.15], [np.quantile(copies, (1 + share) / 2), 0.2]]
+# ---- man or zone from how defenders stand and move -------------------------
+passes = [p for p in plays if p["passed"]]
+info = info.assign(goal=np.where(info.yardlineSide == info.possessionTeam,
+                                 100 - info.yardlineNumber, info.yardlineNumber))  # fmt: skip
+is_man = np.array([c == "M" for c in CHART])
+sure = np.flatnonzero([c != "?" for c in CHART])
+rng = np.random.default_rng(3)
+
+
+# Errors of positions read from video, from films with known positions: yards downfield and
+# across, for where a player lined up and for how far they have moved. Some players are hidden.
+START, MOVE, HIDDEN = (1.0, 0.5), (1.6, 0.7), 0.3
+
+
+def signs(p, seconds, video=False):
+    """The same signs the app reads. video adds the errors of positions read from video."""
+    snap, runners = p["snap"], p["roles"].runners
+    f = min(round(10 * seconds), (p["throw"] or 10**6) - snap)
+    off, dfn = p["off"][snap : snap + f + 1, runners], p["dfn"][snap : snap + f + 1]
+    if video:
+        off, dfn = (a + rng.normal(0, START, a.shape[1:]) for a in (off, dfn))
+    pairs = C.who_guards(off[0], dfn[0], C.in_coverage(dfn[0]))
+    r, d = list(pairs), list(pairs.values())
+    gaps, tell = dfn[0, d] - off[0, r], np.zeros(4)
+    if seconds:
+        theirs, mine = off[-1, r] - off[0, r], dfn[-1, d] - dfn[0, d]
+        seen = np.full(len(r), True)
+        if video:
+            theirs, mine = (a + rng.normal(0, MOVE, a.shape) for a in (theirs, mine))
+            seen = rng.random(len(r)) > HIDDEN
+        tell = C.followed(gaps[seen], theirs[seen], mine[seen])
+    deep = int(((dfn[0, :, 0] > C.DEEP[0]) & (np.abs(dfn[0, :, 1]) < 17)).sum())
+    dropped = int((dfn[-1, :, 0] > C.DEEP[1]).sum()) if seconds > 1.4 else None
+    return np.r_[C.lined_up(gaps, deep), tell], deep, dropped
+
+
+def fit_tells(rows, labels):
+    """Weights that turn the tells into how much likelier man became. The chart's own share of
+    man is left out by weighting both sides the same."""
+    spread = rows.std(0) + 0.1
+    fit = LogisticRegression(C=0.1, class_weight="balanced", max_iter=1000)
+    fit.fit(rows / spread, labels)
+    return np.r_[fit.intercept_, fit.coef_[0] / spread]
+
+
+COPIES = 20  # readings of each play to learn from, with different errors
+seen = {
+    t: np.array([[signs(p, t, True)[0] for _ in range(COPIES)] for p in passes])
+    for t in C.TELL_TIMES
+}
+
+
+def learn(which):
+    return [
+        fit_tells(seen[t][which].reshape(-1, len(C.TYPICAL)), np.repeat(is_man[which], COPIES))
+        for t in C.TELL_TIMES
+    ]
+
+
+saved = dict(
+    weights=model.coef_.T.round(3).tolist(),
+    start=model.intercept_.round(3).tolist(),
+    habits={team: row.round(3).tolist() for team, row in latest.items()},
+    league=league.round(3).tolist(),
+    follow=fit_follow(rows).round(3).tolist(),
+    tells=np.round(learn(sure), 3).tolist(),
 )
-for _ in range(50):
-    fits = np.exp(-(((copies[:, None] - part[:, 0]) / part[:, 1]) ** 2) / 2) / part[:, 1]
-    fits *= [share, 1 - share]
-    fits /= fits.sum(1, keepdims=True)
-    part[:, 0] = (fits * copies[:, None]).sum(0) / fits.sum(0)
-    spread = (fits * (copies[:, None] - part[:, 0]) ** 2).sum(0) / fits.sum(0)
-    part[:, 1] = np.sqrt(spread + 0.05**2)
-print("copying, mean and spread in man, then zone", part.round(2).tolist(), len(copies), "passes")
-json.dump(
-    dict(
-        weights=model.coef_.T.round(3).tolist(),
-        start=model.intercept_.round(3).tolist(),
-        habits={team: row.round(3).tolist() for team, row in latest.items()},
-        league=league.round(3).tolist(),
-        follow=fit_follow(rows).round(3).tolist(),
-        copying=part.round(3).tolist(),
-    ),
-    open("coordinator/data/coverage.json", "w"),
-    separators=(",", ":"),
-)
+Path("coordinator/data/coverage.json").write_text(json.dumps(saved, separators=(",", ":")))
+
+# Score the whole reader on each play with weights that never saw it.
+reader, scored = C.CoverageReader(), []
+for n in sure:
+    reader._tells = np.array(learn(sure[sure != n]))
+    row = info.loc[passes[n]["id"]]
+    s = Situation("KC", "NE", int(row.down), int(row.yardsToGo), int(row.goal), 2, "8:00")
+    for video in [False] + [True] * 5:
+        for t in C.TELL_TIMES:
+            tell, deep, dropped = signs(passes[n], t, video)
+            words, man = C.call(reader.chances(s, deep, dropped, tell, t))
+            scored.append((video, t, is_man[n], man, words[:3]))
+scored = pd.DataFrame(scored, columns=["video", "after_snap", "is_man", "man", "word"])
+scored["right"] = (scored.man > 0.5) == scored.is_man
+print(f"man or zone with the chart, {len(sure)} passes, {is_man[sure].mean():.0%} of them man")
+for (video, t), g in scored.groupby(["video", "after_snap"]):
+    man, zone = g[g.word == "MAN"], g[g.word == "ZON"]
+    print(
+        f"  {'like video' if video else 'exact'}, {t} s: leans right {g.right.mean():.0%}."
+        f" Said man {len(man) / len(g):.0%}, right {man.is_man.mean():.0%}."
+        f" Said zone {len(zone) / len(g):.0%}, right {1 - zone.is_man.mean():.0%}"
+    )

@@ -144,7 +144,7 @@ class Ground:
 
     def adjust(self, camera: tuple, change: np.ndarray, ball: np.ndarray) -> None:
         """Change a camera's size, slope, slant and tilt, keeping the ball where it is."""
-        size, slope, slant = np.exp(np.clip(change[:3], -1.2, 1.2))
+        size, slope, slant = np.exp(np.clip(change[:3], -1.4, 1.4))
         cos, sin = np.cos(change[3]), np.sin(change[3])
         self._yard, self._slope = camera[0] * size, camera[1] * slope
         self._slant = camera[2] * slant
@@ -360,6 +360,8 @@ class PlayView:
         self._passing = Held(SETTLE, 0.02)
         self._lined_up: dict[int, np.ndarray] = {}  # where each defender stood at the snap
         self._guards: dict[int, int] = {}  # receiver to defender, box ids
+        self._matched: dict[int, int] = {}  # defender's box to the receiver across at the snap
+        self._alignment = np.zeros(4)  # how close they stood
         self._kinds: Optional[np.ndarray] = None  # chance of each coverage
         self._call = HeldWord(0.7)
         self._chosen_at = -1.0
@@ -409,6 +411,7 @@ class PlayView:
     def _set_up(self, frame, tracker, tracks, players, offense_color, now) -> None:
         self._set_up_at = now
         camera = Camera()
+        camera.update(frame, np.zeros((0, 4)))  # so the next frame is compared with this one
         whole = _drop_doubles(list(tracks.values()))
         sides = {k: [t for t in whole if t.group == k] for k in (0, 1)}
         if min(map(len, sides.values())) < 4 or len(sides[0]) + len(sides[1]) < 12:
@@ -721,7 +724,8 @@ class PlayView:
         ids = [i for i in self._lined_up if i in tracks and i in self._spots]
         if passing < 0.35:
             return  # on a run everyone goes to the ball, which the motion model knows
-        if len(ids) < 5:  # too many out of sight to say anything new
+        # With too many out of sight, or everyone chasing a thrown ball, there is nothing new.
+        if len(ids) < 5 or self._thrown is not None:
             shown.defense = CoverageShown(self.shown.defense.words, self.shown.defense.man)
             return
         starts = np.array([self._lined_up[i] for i in ids])
@@ -737,21 +741,16 @@ class PlayView:
         self._guards = {runners[r]: ids[d] for r, d in pairs.items()}
 
         deep = int(((starts[:, 0] > coverage.DEEP[0]) & (np.abs(starts[:, 1]) < 17)).sum())
-        dropped = copied = None
-        if seconds is not None and seconds > 1.4:
-            dropped = int((here[:, 0] > coverage.DEEP[1]).sum())
-            moves = [(here[d] - starts[d], self._last[rows[r]] - self._start[rows[r]])
-                     for r, d in pairs.items() if rows[r] not in self._late]  # fmt: skip
-            copied = coverage.mirroring(moves)
-        chances = self.coverage.chances(self._situation, deep, dropped, copied, self._told)
+        dropped = int((here[:, 0] > coverage.DEEP[1]).sum()) if (seconds or 0) > 1.4 else None
+        signs = self._coverage_signs(pairs, rows, ids, starts, here, deep, seconds)
+        chances = self.coverage.chances(
+            self._situation, deep, dropped, signs, seconds or 0.0, self._told
+        )
         ease = 1 - np.exp(-gone / SETTLE)
         self._kinds = (
             chances if self._kinds is None else self._kinds + ease * (chances - self._kinds)
         )
-        best = int(self._kinds.argmax())
-        man = float(sum(c for c, k in zip(self._kinds, coverage.KINDS) if k in coverage.MAN))
-        lean = f"man {man:.0%}" if man >= 0.5 else f"zone {1 - man:.0%}"
-        words = f"Coverage: {lean}, likeliest {coverage.KINDS[best]} ({self._kinds[best]:.0%})"
+        words, man = coverage.call(self._kinds, self.shown.defense.words)
         shown.defense = CoverageShown(self._call.update(now, words), man)
 
         on = {d: r for r, d in self._guards.items()}
@@ -768,13 +767,26 @@ class PlayView:
             ends = np.vstack([[0, 0], ends])
             path = np.stack([np.interp(steps, (0, *AHEADS), e) for e in ends.T], 1) + spot
             shown.paths[i] = self._steady(i, path, now)
-            if man < 0.5:
+            if shown.defense.words.startswith("ZONE"):
                 turn = np.linspace(0, 2 * np.pi, 25)
                 around = np.stack([ZONE[0] * np.cos(turn), ZONE[1] * np.sin(turn)], 1)
                 middle = self._lines[i].end
                 shown.defense.zones[i] = self._drawn(middle + around)
-        if man >= 0.5:
+        if shown.defense.words.startswith("MAN"):
             shown.defense.guards = {d: r for d, r in on.items()}
+
+    def _coverage_signs(self, pairs, rows, ids, starts, here, deep, seconds) -> np.ndarray:
+        """What separates man from zone. Each defender is judged by the receiver they lined up
+        on, also when somebody else is nearer later."""
+        if seconds is None:
+            self._matched = {ids[d]: rows[r] for r, d in pairs.items()}
+            gaps = [starts[d] - self._start[rows[r]] for r, d in pairs.items()]
+            self._alignment = coverage.lined_up(np.reshape(gaps, (-1, 2)), deep)
+        on = [(d, self._matched[i]) for d, i in enumerate(ids) if i in self._matched]
+        d, r = [d for d, _ in on], [r for _, r in on]
+        gaps = starts[d] - self._start[r]
+        moves = coverage.followed(gaps, self._last[r] - self._start[r], here[d] - starts[d])
+        return np.r_[self._alignment, moves if seconds else np.zeros(4)]
 
     def _quarterback_drop(self, tracks, seconds, passing, now, shown) -> None:
         """Before a pass the quarterback backs up to about seven and a half yards deep."""

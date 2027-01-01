@@ -34,7 +34,7 @@ UNSURE = QColor("#d7dde3")
 ROUTE = QColor("#f4f7fa")
 FAINT = QColor(205, 215, 225, 190)  # the second likeliest route
 TARGET = QColor("#ff5fa2")  # the player most likely to get the ball
-BALL = QColor("#ff8c2e")
+MAN, ZONE = QColor("#ffb066"), QColor("#8fd0ff")
 INK = QColor("#e8ecef")
 OPEN_AFTER = 0.8  # seconds of pointing at a player before the whole card opens
 GLIDE = 0.1  # seconds for a box to make most of a move
@@ -142,7 +142,9 @@ class BoxLayer(QWidget):
         # Boxes are a fraction of a second old, so slide them along at each player's speed.
         age = min(0.8, max(0.0, time.monotonic() - shown.at))
         mouse = self.mapFromGlobal(QCursor.pos())
-        if self.show_paths:
+        # Lines and zones are for reading the play before the snap. After it they are in the way.
+        drawing = self.show_paths and shown.phase == "set"
+        if drawing:
             self._coverage(painter, shown, age)
         expanded, pointed = None, None
         now = time.monotonic()
@@ -150,9 +152,9 @@ class BoxLayer(QWidget):
         for player in shown.players:
             box = self._ease(player, self._rect(player, age), passed)
             color = COLORS[player.group] if player.group in (0, 1) else UNSURE
-            if self.show_paths and len(player.route) > 1:
+            if drawing and len(player.route) > 1:
                 self._route(painter, player, box)
-            elif self.show_paths and player.ends:
+            elif drawing and player.ends:
                 self._path(painter, player, box, color)
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(color, 1.6))
@@ -166,8 +168,8 @@ class BoxLayer(QWidget):
             ):
                 expanded = player, box, color
                 pointed = player.id
-        if self.show_paths and len(shown.ball) > 1:
-            self._ball(painter, shown.ball)
+        if shown.coverage:
+            self._call(painter, shown.coverage)
         if expanded:
             if pointed != self._pointed[0]:
                 self._pointed = pointed, now
@@ -205,7 +207,7 @@ class BoxLayer(QWidget):
     def _words(self, player: ShownPlayer) -> str:
         parts = [player.label] if player.label else []
         if self.show_paths and player.target is not None:
-            if player.chosen or player.target >= 0.1:
+            if player.chosen or (player.target >= 0.1 and self.watcher.shown.phase == "set"):
                 parts.append(f"{player.target:.0%}")
             if player.route_name == "run":
                 parts.append("run")
@@ -293,17 +295,26 @@ class BoxLayer(QWidget):
                 painter.drawLine(
                     QPointF(a.center().x(), a.bottom()), QPointF(b.center().x(), b.bottom())
                 )
-        if shown.coverage:
-            font = QFont(self.font().family())
-            font.setPixelSize(14)
-            width = QFontMetricsF(font).horizontalAdvance(shown.coverage) + 20
-            rect = QRectF(8, h - 36, width, 28)
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(21, 25, 30, 225))
-            painter.drawRoundedRect(rect, 4, 4)
-            painter.setPen(INK)
-            painter.setFont(font)
-            painter.drawText(rect, Qt.AlignCenter, shown.coverage)
+
+    def _call(self, painter: QPainter, words: str) -> None:
+        """Man or zone, large enough to read at a glance. It stays up during the play."""
+        side, rest = words.split(",", 1) if "," in words else ("", words)
+        strong, plain = QFont(self.font().family()), QFont(self.font().family())
+        strong.setPixelSize(20)
+        strong.setBold(True)
+        plain.setPixelSize(14)
+        wide = QFontMetricsF(strong).horizontalAdvance(side) + 10 if side else 0
+        rect = QRectF(8, self.height() - 46, 0, 38)
+        rect.setWidth(wide + QFontMetricsF(plain).horizontalAdvance(rest.strip()) + 24)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(21, 25, 30, 225))
+        painter.drawRoundedRect(rect, 4, 4)
+        painter.setPen(MAN if side.startswith("MAN") else ZONE)
+        painter.setFont(strong)
+        painter.drawText(rect.adjusted(12, 0, 0, 0), Qt.AlignVCenter, side)
+        painter.setPen(INK)
+        painter.setFont(plain)
+        painter.drawText(rect.adjusted(12 + wide, 0, 0, 0), Qt.AlignVCenter, rest.strip())
 
     def _target_box(self, painter: QPainter, box: QRectF) -> None:
         """Corner brackets around the likely target, so it stands out without its color."""
@@ -318,18 +329,6 @@ class BoxLayer(QWidget):
         ):
             painter.drawLine(corner, corner + QPointF(sx * reach, 0))
             painter.drawLine(corner, corner + QPointF(0, sy * reach))
-
-    def _ball(self, painter: QPainter, ball: list[tuple[float, float, bool]]) -> None:
-        """The ball's path. Solid where it was seen, dotted where it is only assumed."""
-        w, h = self.width(), self.height()
-        points = [QPointF(x * w, y * h) for x, y, _ in ball]
-        for a, b, before, after in zip(points, points[1:], ball, ball[1:]):
-            seen = before[2] and after[2]
-            painter.setPen(QPen(BALL, 3 if seen else 2, Qt.SolidLine if seen else Qt.DotLine))
-            painter.drawLine(a, b)
-        painter.setPen(QPen(QColor(40, 20, 5), 1.5))
-        painter.setBrush(BALL)
-        painter.drawEllipse(points[-1], 5, 4)
 
     def _path(self, painter: QPainter, player: ShownPlayer, box: QRectF, color: QColor) -> None:
         w, h = self.width(), self.height()

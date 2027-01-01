@@ -18,7 +18,7 @@ Needs Python 3.11 or newer.
 | `python -m coordinator watch BAL` | The same, with the play feed for that team's live game |
 | `python -m coordinator live BAL` | Follows a live game in the browser, without the overlay |
 | `python -m coordinator replay 401873155` | Replays a finished game in the browser |
-| `python -m coordinator film clip.mp4 out.mp4` | Draws boxes, routes and the ball onto a saved clip |
+| `python -m coordinator film clip.mp4 out.mp4` | Draws the same onto a saved clip |
 | `python -m coordinator games` | Lists games from yesterday to tomorrow |
 | `python -m coordinator get-speech` | Downloads the speech model, about 480 MB, so it can listen |
 
@@ -39,14 +39,15 @@ On a Mac, allow Screen Recording for your terminal in System Settings. To hear t
 
 Some streaming apps show a black picture to screen capture. The app tells you when that happens and doesn't try to get around it.
 
-## Routes, coverage and ball
+## Routes and coverage
 
 - Before the snap, each receiver and running back gets the likeliest of 13 routes, such as a slant, an out or a post. The line is drawn in that route's shape, with its name and chance at the tip. A thin line shows the second likeliest.
 - The pick depends on where the player lines up, the down and distance, the coverage and the routes that player usually runs. During the play it is compared with how the player really moves, so the name, the chance and the line change.
 - Yards are measured from the field's own yard lines when they can be seen.
-- Coverage is predicted before the snap, as man or zone and the likeliest type. Shaded patches show zones, and dotted lines show who guards whom. Both follow the defenders during the play.
+- A label in the corner says man or zone, with the likeliest type. It uses the situation, how close defenders stand to the receivers, how deep the safeties are and, after the snap, how closely defenders stay with the receiver they lined up on. It says "not sure" unless man reaches 60% or zone 80%.
+- Before the snap, shaded patches show zones and dotted lines show who guards whom.
+- When the play starts, every line, zone and arrow goes away. The boxes, names and the man or zone label stay.
 - Pink corner brackets mark the likeliest target. After the throw, they follow the ball's flight to the receiver it is heading for.
-- An orange line traces the ball. It is solid where the ball was seen and dotted where its place is assumed.
 
 If the arrows point the wrong way, press "Swap ball" in the panel. To draw all this onto a saved clip:
 
@@ -80,7 +81,10 @@ It sends one still frame before a snap and five after the play. The panel shows 
 | Run or pass from movement | 81% right 0.6 seconds after the snap, 89% at 1.2 | Held-out plays from one 2017 game |
 | Route name before the snap, out of 13 | 25% right, in the top two 42%. Always saying the position's commonest: 22% and 37% | 17,324 charted routes from 2025 the model had not seen |
 | Route name from movement | 48% right 1 second after the snap, 65% at the throw, in the top two 84% | About 69 throws in the 2017 game, against the league's charting, with exact positions |
-| Route name from video, at the throw | 6 of 14 receivers | Two real plays acted out by the app's 3D players, each filmed at two frame rates |
+| Route name from video, at the throw | 16 of 30 receivers | Eight real plays acted out by the app's 3D players |
+| Man or zone from how defenders stand and move, 2 seconds after the snap | Says man on 51% of passes, right 94%. Says zone on 23%, right 87%. Not sure on the rest | 65 passes of the 2017 game, each scored by a reader that had not seen it. Charted by Claude from the players' paths, since nobody publishes labels |
+| The same at the snap | Says man on 37%, right 92%. Says zone on 23%, right 80% | The same passes |
+| Man or zone from video | 9 right, 1 wrong, 6 not sure | Eight real plays acted out by the app's 3D players, each read at two frame rates |
 | Route lines before the snap | average miss 5.4 yards after 2 seconds, 7.2 for a straight line | The same 2017 game |
 | Man or zone, before the snap | 71% right, 70% for always saying zone | 11,323 passes from 2025 the model had not seen |
 | Exact coverage, before the snap | 34% right, 31% for always saying the commonest. In the top two 60% | The same passes |
@@ -101,9 +105,9 @@ The shipped models were then refit on all seasons, 2026 included.
 - A route can't be known before the snap. The line shows the likeliest one, which is right about 1 time in 4. A thin line shows the second when it is nearly as likely.
 - Route shapes were written by hand and checked on one 2017 game, the only full tracking data that is public.
 - After the first second of a play, a named route's line misses by more yards than a straight line would. That is the cost of showing a real route.
-- On film, route names are weaker than on exact tracking, because players hide each other. The throw was missed in 3 of 4 readings of the two real plays.
-- Coverage before the snap is barely better than guessing. Defenses hide it well.
-- How coverage changes during the play could not be checked. No public data labels it moment by moment.
+- On film, route names are weaker than on exact tracking, because players hide each other. The throw was missed in 9 of 10 readings of real plays.
+- From the situation alone, man or zone is barely better than guessing. How defenders stand and move is what tells.
+- Man or zone is learned from one 2017 game in which 68% of the charted passes were man. Teams disguise differently today, so expect it to be less accurate. Charted passes that were too short or mixed to label, 14 of 79, are left out of the scores.
 - Today's stats were tested with one finished game's saved feed.
 - Jersey numbers were readable only from behind.
 - The overlay ran on a virtual Linux screen, not yet on Windows or macOS.

@@ -54,7 +54,6 @@ class Shown:
     phase: str = "waiting"
     frame_ms: float = 0.0
     passing: Optional[float] = None  # chance of a pass, updated through the play
-    ball: list[tuple[float, float, bool]] = field(default_factory=list)  # x, y, really seen
     coverage: str = ""  # what the defense looks like, in words
     guards: dict[int, int] = field(default_factory=dict)  # defender's box to receiver's box
     zones: dict[int, list[tuple[float, float]]] = field(default_factory=dict)  # outlines
@@ -154,7 +153,6 @@ class Watcher:
                 self._clock.phase,
                 1000 * (time.monotonic() - began),
                 play.passing,
-                [(x / width, y / height, seen) for x, y, seen in play.ball],
                 play.defense.words,
                 play.defense.guards,
                 {

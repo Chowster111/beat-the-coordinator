@@ -13,7 +13,7 @@ from scipy.optimize import minimize
 APART = 5.0  # yards between lines
 MOST = 4000  # points of paint to look at
 BEHIND, AHEAD, ACROSS = 14.0, 32.0, 24.0  # yards from the ball worth looking at
-TRUST = np.array([0.15, 0.4, 0.4, 0.06])  # how far off the first guess tends to be:
+TRUST = np.array([0.15, 0.6, 0.6, 0.1])  # how far off the first guess tends to be:
 #   size, slope and slant as logarithms, and tilt in radians
 SHARP = 0.5  # yards: paint closer than this to a line counts as on it
 
@@ -81,12 +81,15 @@ def measure(ground, paint: np.ndarray, feet: np.ndarray) -> bool:
 
     start = score(np.zeros(4))
     tries = [
-        np.array([size, slope, slant, 0.0])
+        np.array([size, slope, slant, tilt])
         for size in (-0.12, 0.0, 0.12)
-        for slope in (-0.5, -0.25, 0.0, 0.25, 0.5)
-        for slant in ([0.0] if ground.sideways else np.linspace(-0.8, 0.8, 13))
+        for slope in (-0.5, -0.25, 0.0, 0.25, 0.5, 0.9)
+        for slant in ([0.0] if ground.sideways else np.linspace(-0.8, 1.2, 16))
+        for tilt in (-0.12, 0.0, 0.12)
     ]
+    whole, paint = paint, paint[::4]  # a rough look is enough to choose where to start
     tries.sort(key=score, reverse=True)
+    paint = whole
     simplex = np.vstack([np.zeros(4), np.diag([0.04, 0.08, 0.05, 0.03])])
     best = max(
         (
@@ -96,7 +99,7 @@ def measure(ground, paint: np.ndarray, feet: np.ndarray) -> bool:
                 method="Nelder-Mead",
                 options=dict(initial_simplex=t + simplex, maxfev=160, xatol=1e-3, fatol=1e-4),
             )
-            for t in tries[:4]
+            for t in tries[:6]
         ),
         key=lambda found: -found.fun,
     )
