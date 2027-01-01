@@ -119,6 +119,7 @@ class EspnFeed:
         for side in data.get("injuries") or []:
             team = team_name(side["team"]["abbreviation"])
             for row in side.get("injuries", []):
+                self.game.health[plain(row["athlete"]["displayName"])] = _injury(row)
                 if re.search(r"\bout\b|doubtful|reserve", str(row.get("status", "")), re.I):
                     out.setdefault(team, set()).add(plain(row["athlete"]["displayName"]))
         self.game.report_injuries(out)
@@ -185,6 +186,8 @@ class EspnFeed:
         """Bring the game up to date. first limits it to that many plays, for replays."""
         game = self.game
         with game.lock:
+            if not self.replay:  # a finished game's totals would give away the ending
+                game.tonight = box_score(data)
             plays = self._plays(data)[:first]
             home, away = game.teams
             scores, timeouts, half = {home: 0, away: 0}, {home: 3, away: 3}, 1
@@ -227,6 +230,58 @@ class EspnFeed:
         made = self.game.predict(s, replace(self.game.cues) if latest else Cues())
         self._before_snap[play["id"]] = made
         return made
+
+
+def _injury(row: dict) -> str:
+    what = (row.get("details") or {}).get("type")
+    return ", ".join(str(part) for part in (row.get("status"), what and what.lower()) if part)
+
+
+# For each kind of ESPN box score row: the numbers worth reading, and how to say them.
+BOX_SCORE = {
+    "passing": (("C/ATT", "{}"), ("YDS", "{} yards"), ("TD", "{} TD"), ("INT", "{} INT")),
+    "receiving": (
+        ("REC", "{} caught"),
+        ("TGTS", "{} targets"),
+        ("YDS", "{} yards"),
+        ("TD", "{} TD"),
+    ),
+    "rushing": (("CAR", "{} carries"), ("YDS", "{} yards"), ("TD", "{} TD")),
+    "defensive": (
+        ("TOT", "{} tackles"),
+        ("SACKS", "{} sacks"),
+        ("PD", "{} passes broken up"),
+        ("QB HTS", "{} QB hits"),
+    ),
+    "interceptions": (("INT", "{} INT"),),
+}
+ALWAYS = {"C/ATT", "YDS", "REC", "CAR", "TOT"}  # said even when it is zero
+
+
+def _one(found: re.Match) -> str:
+    return "1 carry" if found[1] == "carr" else f"1 {found[1]}"
+
+
+def box_score(data: dict) -> dict[str, list[str]]:
+    """plain() player names to what they have done in this game, one line per kind."""
+    out: dict[str, list[str]] = {}
+    for side in (data.get("boxscore") or {}).get("players") or []:
+        for table in side.get("statistics") or []:
+            wanted, labels = BOX_SCORE.get(table.get("name"), ()), table.get("labels") or []
+            for row in table.get("athletes") or [] if wanted else []:
+                have = dict(zip(labels, row.get("stats") or []))
+                parts = [
+                    words.format(have[key])
+                    for key, words in wanted
+                    if key in have and (key in ALWAYS or have[key] not in ("0", "0.0", "--"))
+                ]
+                if parts:
+                    name = plain(row["athlete"]["displayName"])
+                    line = re.sub(
+                        r"\b1 (carr|tackle|sack|target|pass)(ies|es|s)\b", _one, ", ".join(parts)
+                    )
+                    out.setdefault(name, []).append(line)
+    return out
 
 
 def _spot(s: Situation) -> tuple:

@@ -41,6 +41,7 @@ def draw_over(
     offense: Optional[str] = None,
     defense: Optional[str] = None,
     every: int = 1,
+    open_name: Optional[str] = None,
 ) -> FreeWatcher:
     import cv2
 
@@ -74,6 +75,9 @@ def draw_over(
             layer = BoxLayer(watcher, Region(0, 0, width, height))
             code = cv2.VideoWriter_fourcc(*"mp4v")
             writer = cv2.VideoWriter(out, code, source.rate / every, (width, height))
+        if open_name:
+            named = [p.id for p in watcher.shown.players if p.card and open_name in p.card.title]
+            layer.pinned = named[0] if named else None
         watcher.shown.at = float("inf")  # the boxes belong to exactly this frame
         picture = QImage(frame.copy().data, width, height, 3 * width, QImage.Format_BGR888).copy()
         painter = QPainter(picture)

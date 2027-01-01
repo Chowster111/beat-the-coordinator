@@ -29,7 +29,9 @@ The browser view is at http://localhost:8765 while the app runs. On a Mac, if li
 1. Run `watch` and drag a box around the video. The first run downloads the player detector, 36 MB.
 2. Boxes and movement paths appear on their own. The shaded area is where the player ends up about half the time, 1.5 seconds on.
 3. When both teams are set, it reads the formation and jersey numbers. Names appear a few seconds later.
-4. Point at a player, or click a name in the panel, to expand their stats.
+4. Point at a player for two lines about them, and keep pointing for the full card. Clicking a name in the panel keeps the card open in a corner.
+
+The card covers this play, the matchup, today's stats, the season, recent form, role, last game and injuries. Today's stats need the play feed. Season stats run through week 16 of 2026.
 
 The overlay hides itself from screen capture on Windows and macOS so that it doesn't read its own drawing. That also hides it from recordings and screen shares. Add `--show-in-recordings` to record or share it. Newer macOS versions may capture it either way.
 
@@ -37,15 +39,18 @@ On a Mac, allow Screen Recording for your terminal in System Settings. To hear t
 
 Some streaming apps show a black picture to screen capture. The app tells you when that happens and doesn't try to get around it.
 
-## Routes, target and ball
+## Routes, coverage and ball
 
-- Before the snap, an arrow shows each receiver's most likely route. The arrows and the chance of a pass change as players move.
+- Before the snap, lines show where receivers and the running back are likely to go. They bend toward the new forecast as the play unfolds, along with the chance of a pass.
+- Coverage is predicted before the snap, as man or zone and the likeliest type. Shaded patches show zones, and dotted lines show who guards whom. Both follow the defenders during the play.
 - Pink corner brackets mark the likeliest target. After the throw, they follow the ball's flight to the receiver it is heading for.
 - An orange line traces the ball. It is solid where the ball was seen and dotted where its place is assumed.
 
 If the arrows point the wrong way, press "Swap ball" in the panel. To draw all this onto a saved clip:
 
     python -m coordinator film clip.mp4 out.mp4 --offense NYG --defense DET
+
+Add `--open "Malachi Fields"` to keep one player's card open in the clip.
 
 ## Reading names and score
 
@@ -71,7 +76,11 @@ It sends one still frame before a snap and five after the play. The panel shows 
 | Gain from the optimal call | about +0.07 points a play, give or take 0.03 | The same plays |
 | Movement, 1 second ahead | typical miss 1.3 yards, 1.5 for a straight line | Held-out plays from one 2017 game |
 | Run or pass from movement | 81% right 0.6 seconds after the snap, 89% at 1.2 | Held-out plays from one 2017 game |
-| Route lines before the snap | typical miss 5.6 yards after 2 seconds, 7.3 for a straight line | The same game |
+| Route lines before the snap | average miss 4.9 yards after 2 seconds, 7.2 for a straight line | The same game |
+| Route lines, 1 second into the play | average miss 2.7 yards after 1.5 seconds, 3.0 for a straight line | The same game |
+| Man or zone, before the snap | 71% right, 70% for always saying zone | 11,323 passes from 2025 the model had not seen |
+| Exact coverage, before the snap | 34% right, 31% for always saying the commonest. In the top two 60% | The same passes |
+| Who guards whom | 53% right at the snap, 62% after 2 seconds, judged by the nearest defender at the throw | 79 passes from the 2017 game |
 | Likeliest target, before the throw | right about 1 time in 3, guessing gets 1 in 5 | 69 passes from the same game |
 | Likeliest target, 0.4 seconds after the throw | 86% right | The same passes, with exact ball positions |
 | Free reader, score graphic | down and teams 12 of 12, every detail 8 of 12 | Stills drawn by the app |
@@ -86,7 +95,10 @@ The shipped models were then refit on all seasons, 2026 included.
 - It has not been used during a live game, on real broadcast video or on real broadcast sound.
 - Reading with Claude was tested with a stand-in for the API.
 - Routes were learned from 134 plays of one 2017 game, the only full tracking data that is public.
-- Route lines beat a straight line before the snap and just after it. From about one second in, they are no better. On the app's own films they were worse than a straight line.
+- Route lines beat a straight line on real tracking, by less as the play goes on. On the app's own films they were worse than a straight line.
+- Coverage before the snap is barely better than guessing. Defenses hide it well.
+- How coverage changes during the play could not be checked. No public data labels it moment by moment.
+- Today's stats were tested with one finished game's saved feed.
 - Jersey numbers were readable only from behind.
 - The overlay ran on a virtual Linux screen, not yet on Windows or macOS.
 - Players bunched at the line often share a box or get none.
@@ -120,6 +132,8 @@ Run from the repository root.
     python training/build_app.py     # lineups.json and pool.npz
     python training/train_motion.py  # motion.json
     python training/train_routes.py  # play_reader.json
+    python training/train_coverage.py  # coverage.json
+    python training/build_seasons.py   # seasons.json
 
 The season and the replay week are set in the scripts. `training/graphics/` builds the 3D player from MakeHuman and CMU motion capture files, which you place in `data/graphics/`.
 
@@ -129,7 +143,7 @@ The season and the replay week are set in the scripts. `training/graphics/` buil
     python tests/test_game.py        # these two need training/download.py first
     python tests/test_feed.py
 
-`test_pages.py` needs Chrome and Playwright. `test_ear.py` needs the speech model and clips from `make_speech_clips.py`. `test_local.py` checks the free reader. `test_tracking.py`, `test_playview.py`, `test_overlay.py` and `test_screen.py` need films made with `film_scene.py`.
+`test_pages.py` needs Chrome and Playwright. `test_ear.py` needs the speech model and clips from `make_speech_clips.py`. `test_local.py` checks the free reader, and `test_cards.py` the player cards. `test_tracking.py`, `test_playview.py`, `test_coverage.py`, `test_overlay.py` and `test_screen.py` need films made with `film_scene.py`.
 
 ## Credits
 

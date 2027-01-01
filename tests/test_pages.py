@@ -67,7 +67,10 @@ try:
                 page.wait_for_function("document.querySelectorAll('#opts button').length > 2")
                 page.click("#cams button[data-v=low]")
                 page.click("#go")
-                page.wait_for_timeout(2500)
+                page.wait_for_function(
+                    "/incomplete|fumbled/.test(document.querySelector('#bad').innerText)"
+                )
+                page.wait_for_timeout(1000)
                 page.locator("#fld").screenshot(path=f"data/page_{name}_{width}.png")
                 bad = page.inner_text("#bad")
                 wide = page.evaluate("document.documentElement.scrollWidth - innerWidth")

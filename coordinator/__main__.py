@@ -158,7 +158,7 @@ def run_film(args) -> None:
     from .film import draw_over
 
     download_detector()
-    draw_over(Brain(), args.video, args.out, args.offense, args.defense, args.every)
+    draw_over(Brain(), args.video, args.out, args.offense, args.defense, args.every, args.open)
 
 
 def main() -> None:
@@ -189,6 +189,7 @@ def main() -> None:
     film.add_argument("--offense", help="team code, when the clip has no score graphic")
     film.add_argument("--defense")
     film.add_argument("--every", type=int, default=1, help="use every 2nd, 3rd... frame")
+    film.add_argument("--open", metavar="NAME", help="show this player's whole card")
     for command in (live, replay, watch):
         command.add_argument("--port", type=int, default=8765)
         command.add_argument(

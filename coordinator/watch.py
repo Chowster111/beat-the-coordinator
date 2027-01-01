@@ -11,6 +11,7 @@ from typing import Optional
 import numpy as np
 
 from .brain import Brain
+from .cards import Card, CardMaker, Moment
 from .detect import MODEL_FILE, PlayerDetector
 from .game import Game, HeldLook, Setting, facts_of
 from .models import CALLS, Player, PlayRecord, Situation
@@ -33,11 +34,10 @@ class ShownPlayer:
     velocity: tuple[float, float]  # a second
     group: int
     label: str
-    ends: list[tuple[float, float]]  # likely place in 0.5, 1 and 1.5 seconds
+    ends: list[tuple[float, float]]  # likely path over the next 1.5 seconds
     spread: tuple[float, float]  # radii holding the player half the time, 1.5 seconds on
-    card: list[str] = field(default_factory=list)
+    card: Optional[Card] = None
     route: list[tuple[float, float]] = field(default_factory=list)  # likely path from here
-    other_route: list[tuple[float, float]] = field(default_factory=list)
     route_name: str = ""
     target: Optional[float] = None  # chance of getting the ball
     chosen: bool = False
@@ -51,33 +51,14 @@ class Shown:
     frame_ms: float = 0.0
     passing: Optional[float] = None  # chance of a pass, updated through the play
     ball: list[tuple[float, float, bool]] = field(default_factory=list)  # x, y, really seen
+    coverage: str = ""  # what the defense looks like, in words
+    guards: dict[int, int] = field(default_factory=dict)  # defender's box to receiver's box
+    zones: dict[int, list[tuple[float, float]]] = field(default_factory=dict)  # outlines
 
 
-def player_card(brain: Brain, team: str, player: Player) -> list[str]:
-    """The stats shown when a name is expanded."""
-    lines = [
-        f"{player.name}, {player.position}, {team} #{player.number}",
-        f"On the field for {player.usage:.0%} of recent snaps",
-    ]
-    usage = brain.usage.get(team, {})
-    for kind, share, good in (("rec", "targets", "caught"), ("run", "carries", "successful")):
-        rows = usage.get(kind, [])
-        total = sum(row[2] for row in rows if row[5]) or 1
-        for row in rows:
-            if row[0] == player.name:
-                lines.append(
-                    f"{row[2] / total:.0%} of team {share}, {row[4]}% {good}, "
-                    f"{row[3]:+.2f} points each"
-                )
-    if player.group == "qb" and player.name in brain.quarterbacks:
-        lines.append(f"{brain.quarterbacks[player.name]:+.2f} expected points per dropback")
-    if player.routes:
-        best = sorted(zip(player.routes, brain.routes), reverse=True)[:3]
-        lines.append("Runs most: " + ", ".join(f"{n.lower()} {p:.0%}" for p, n in best))
-    if player.coverage and player.coverage.get("n"):
-        c = player.coverage
-        lines.append(f"Allows {c['a']} yards per target ({c['n']} targets)")
-    return lines
+def route_word(name: str) -> str:
+    """How to say a route on screen. Blocking isn't a route."""
+    return "" if name == BLOCK else name.split("/")[0].lower()
 
 
 class Watcher:
@@ -108,6 +89,7 @@ class Watcher:
         self._detector = detector or (PlayerDetector() if source else None)
         self._tracker, self._clock = PlayerTracker(), PlayClock()
         self._play = PlayView()
+        self._cards = CardMaker(brain)
         self._lock = threading.Lock()
         self._reading = threading.Lock()
         self._frame: Optional[tuple[np.ndarray, list[tuple[int, np.ndarray]]]] = None
@@ -166,6 +148,12 @@ class Watcher:
                 1000 * (time.monotonic() - began),
                 play.passing,
                 [(x / width, y / height, seen) for x, y, seen in play.ball],
+                play.defense.words,
+                play.defense.guards,
+                {
+                    i: [(x / width, y / height) for x, y in outline]
+                    for i, outline in play.defense.zones.items()
+                },
             )
         if self._clock.phase == "live":
             self._play_frames.append(frame)
@@ -190,6 +178,9 @@ class Watcher:
             lambda t: self._player(t.team, t.name) if t.name and t.team else None,
             self.brain.routes,
             self._target_share,
+            self.game.pending if self.game else None,
+            self.game.coverage if self.game and self.game.coverage_source != "assumed" else None,
+            before.chances[1] / max(before.chances[0] + before.chances[1], 1e-6) if before else 0.4,
         )
 
     def _target_share(self, player: Player) -> float:
@@ -202,19 +193,23 @@ class Watcher:
 
     def _show(self, t: Track, shape: tuple) -> ShownPlayer:
         size = np.array([shape[1], shape[0]])
-        ends, spread, label, card = [], (0.0, 0.0), "", []
-        if t.forecast is not None and t.id not in self._play.shown.resting:
+        ends, spread, label, card = [], (0.0, 0.0), "", None
+        play = self._play.shown
+        if play.lines:  # paths measured on the field, so camera moves don't bend them
+            ends = [tuple(p / size) for p in play.paths.get(t.id, [])]
+        elif t.forecast is not None and t.id not in play.resting:
             ends = [tuple(self._tracker.on_screen(t, p) / size) for p in t.forecast.path]
             reach = self._tracker.on_screen(t, np.full(2, t.forecast.likely[-1])) - t.feet
             spread = tuple(reach / size)
         if t.name and t.team:
             label = t.name.split(" ", 1)[-1]
             player = self._player(t.team, t.name)
-            card = player_card(self.brain, t.team, player) if player else [t.name]
+            if player:
+                card = self._cards.make(t.team, player, self.game, self._moment(t))
+            else:
+                card = Card(t.name)
         elif t.jersey is not None:
             label = f"#{t.jersey}"
-        if card and t.forecast is not None:
-            card = card + [f"Moving {t.forecast.speed * 2.045:.0f} mph (estimate)"]
         shown = ShownPlayer(
             t.id,
             tuple(t.box / np.tile(size, 2)),
@@ -228,11 +223,22 @@ class Watcher:
         line = self._play.shown.lines.get(t.id)
         if line:
             shown.route = [tuple(p / size) for p in line.points]
-            if line.other is not None:
-                shown.other_route = [tuple(p / size) for p in line.other]
-            shown.route_name = "" if line.name == BLOCK else line.name.split("/")[0].lower()
+            shown.route_name = route_word(line.name)
             shown.target, shown.chosen = line.target, line.chosen
         return shown
+
+    def _moment(self, t: Track) -> Moment:
+        now = Moment(speed=self._play.speed_of(t.id))
+        names = {o.id: o.name or "" for o in self._tracker.tracks}
+        now.across = names.get(self._play.opposite(t.id), "")
+        line = self._play.shown.lines.get(t.id)
+        if line:
+            now.route, now.route_chance = route_word(line.name), line.chance
+            now.target = line.target
+            if near := self._play.nearest_opponent(t.id):
+                other, now.space = near
+                now.nearest = names.get(other, "")
+        return now
 
     def _player(self, team: str, name: str) -> Optional[Player]:
         return next((p for p in self.brain.rosters.get(team, []) if p.name == name), None)

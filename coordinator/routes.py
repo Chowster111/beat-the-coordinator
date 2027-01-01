@@ -21,6 +21,8 @@ AHEAD = 2.5  # seconds of route drawn in front of a player
 BLOCK = "BLOCK"
 LINE_WIDTH = 6.5  # yards from one tackle to the other
 BLUR = 1.5  # yards players stray from a route that has just started
+KEEP = 1.6  # how much likelier another route must be before the name changes to it
+FAVOR = 2.0  # above 1, likelier routes count for more than their chance in the line
 SWAY = 0.3  # seconds for which current movement outweighs the route
 FLIGHT = 0.7  # seconds a typical throw is in the air
 
@@ -174,7 +176,6 @@ class Learned:
 class RouteGuess:
     routes: list[tuple[str, float]]  # name and chance, best first
     path: np.ndarray  # where the player goes from here, every STEP seconds
-    other: Optional[np.ndarray]  # the same for the second route, when it is a real possibility
 
 
 def read_route(
@@ -185,10 +186,12 @@ def read_route(
     passing: float,
     share: Optional[dict[str, float]] = None,
     speed: Optional[np.ndarray] = None,
+    current: Optional[str] = None,
 ) -> RouteGuess:
     """moved is where the player has gone since the snap, every STEP seconds, starting at 0.
     inside is +1 or -1, the way toward the ball. share is how often this player runs each
-    route, when known. speed is a steadier reading than the last few steps of moved."""
+    route, when known. speed is a steadier reading than the last few steps of moved.
+    current is the route shown so far, which stays unless another is clearly likelier."""
     names = np.array(learned.names)
     weight = learned.common * np.where(learned.backfield == in_backfield, 1.0, 1e-4)
     block = names == BLOCK
@@ -218,11 +221,14 @@ def read_route(
     weight = weight / weight.sum()
 
     chances = {name: float(weight[names == name].sum()) for name in set(learned.names)}
-    routes = sorted(chances.items(), key=lambda item: -item[1])[:3]
-    lines = []
-    for name, _ in routes[:2]:
-        lines.append(_ahead(paths, np.where(names == name, weight, 0), now, drift) + moved[-1])
-    return RouteGuess(routes, lines[0], lines[1] if routes[1][1] >= 0.2 else None)
+    routes = sorted(chances.items(), key=lambda item: -item[1])
+    if current in chances and chances[current] * KEEP > routes[0][1]:
+        routes.sort(key=lambda item: item[0] != current)
+    routes = routes[:3]
+    # One line through all the possible routes, weighted by chance. It misses by less than the
+    # likeliest route alone, and doesn't jump when two routes trade places.
+    favored = weight * np.array([chances[name] for name in names]) ** (FAVOR - 1)
+    return RouteGuess(routes, _ahead(paths, favored, now, drift) + moved[-1])
 
 
 def _ahead(paths: np.ndarray, weight: np.ndarray, now: int, drift) -> np.ndarray:

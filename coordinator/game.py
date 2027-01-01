@@ -65,6 +65,8 @@ class Game:
         self.coverage_source: Source = "assumed"
         self.guards: dict[str, dict[str, tuple[str, Source]]] = {t: {} for t in self.teams}
         self.quarterback: dict[str, str] = {}
+        self.tonight: dict[str, list[str]] = {}  # plain() name to stats in this game
+        self.health: dict[str, str] = {}  # plain() name to injury status
         self.out: dict[str, set[str]] = {
             team: {row[0] for row in self._line(team) if row[3]} for team in self.teams
         }

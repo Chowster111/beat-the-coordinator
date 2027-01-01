@@ -9,8 +9,10 @@ import time
 import webbrowser
 from typing import Callable, Optional
 
+import numpy as np
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QPainter
+from PySide6.QtGui import QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -22,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .cards import Card
 from .models import CALLS
 from .screen import Region
 from .watch import ShownPlayer, Watcher
@@ -31,6 +34,9 @@ UNSURE = QColor("#d7dde3")
 ROUTE = QColor("#f4f7fa")
 TARGET = QColor("#ff5fa2")  # the player most likely to get the ball
 BALL = QColor("#ff8c2e")
+INK = QColor("#e8ecef")
+OPEN_AFTER = 0.8  # seconds of pointing at a player before the whole card opens
+GLIDE = 0.1  # seconds for a box to make most of a move
 ON_TOP = Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
 STYLE = """
 QWidget#panel { background: #15191e; }
@@ -123,6 +129,10 @@ class BoxLayer(QWidget):
         self.watcher = watcher
         self.pinned: Optional[int] = None  # box id expanded from the panel's list
         self.show_paths = True
+        self._pointed: tuple[Optional[int], float] = None, 0.0  # box under the mouse, since when
+        self._eased: dict[int, tuple[np.ndarray, np.ndarray]] = {}  # last drawn box and route
+        self._drawn_at = 0.0
+        self._corner: tuple[Optional[int], bool] = None, False  # open card: whose, on the right
 
     def paintEvent(self, _):
         painter = QPainter(self)
@@ -131,9 +141,13 @@ class BoxLayer(QWidget):
         # Boxes are a fraction of a second old, so slide them along at each player's speed.
         age = min(0.8, max(0.0, time.monotonic() - shown.at))
         mouse = self.mapFromGlobal(QCursor.pos())
-        expanded = None
+        if self.show_paths:
+            self._coverage(painter, shown, age)
+        expanded, pointed = None, None
+        now = time.monotonic()
+        passed, self._drawn_at = now - self._drawn_at, now
         for player in shown.players:
-            box = self._rect(player, age)
+            box = self._ease(player, self._rect(player, age), passed)
             color = COLORS[player.group] if player.group in (0, 1) else UNSURE
             if self.show_paths and len(player.route) > 1:
                 self._route(painter, player, box)
@@ -150,16 +164,42 @@ class BoxLayer(QWidget):
                 player.card and (box.contains(mouse) or label.contains(mouse))
             ):
                 expanded = player, box, color
+                pointed = player.id
         if self.show_paths and len(shown.ball) > 1:
             self._ball(painter, shown.ball)
         if expanded:
-            self._card(painter, *expanded)
+            if pointed != self._pointed[0]:
+                self._pointed = pointed, now
+            opened = pointed == self.pinned or now - self._pointed[1] > OPEN_AFTER
+            self._card(painter, *expanded, opened)
+        else:
+            self._pointed = None, now
 
     def _rect(self, player: ShownPlayer, age: float) -> QRectF:
         w, h = self.width(), self.height()
         x1, y1, x2, y2 = player.box
         dx, dy = player.velocity[0] * age, player.velocity[1] * age
         return QRectF((x1 + dx) * w, (y1 + dy) * h, (x2 - x1) * w, (y2 - y1) * h)
+
+    def _ease(self, player: ShownPlayer, box: QRectF, passed: float) -> QRectF:
+        """Glide to a new box and route instead of jumping. New ones come only a few times a
+        second on a slow computer. A film is drawn frame by frame, so there it changes nothing."""
+        if self.watcher.shown.at == float("inf"):
+            return box
+        to = np.array([box.x(), box.y(), box.width(), box.height()])
+        route = np.array(player.route)
+        old = self._eased.get(player.id)
+        part = 1 - math.exp(-passed / GLIDE)
+        if old is not None and passed < 0.5 and np.abs(old[0] - to)[:2].max() < box.height():
+            to = old[0] + part * (to - old[0])
+            if len(route) > 1 and old[1].shape == route.shape:
+                shape, last = route - route[0], old[1] - old[1][0]
+                route = route[0] + last + part * (shape - last)
+        self._eased[player.id] = to, route
+        if len(self._eased) > 200:
+            here = {p.id for p in self.watcher.shown.players}
+            self._eased = {i: e for i, e in self._eased.items() if i in here}
+        return QRectF(*to)
 
     def _words(self, player: ShownPlayer) -> str:
         parts = [player.label] if player.label else []
@@ -171,36 +211,69 @@ class BoxLayer(QWidget):
         return " ".join(parts)
 
     def _route(self, painter: QPainter, player: ShownPlayer, box: QRectF) -> None:
-        """Where a receiver is likely to run from here, and the runner-up as a faint line."""
+        """Where a receiver is likely to run from here."""
         w, h = self.width(), self.height()
-        x0, y0 = player.route[0]
+        eased = self._eased.get(player.id)
+        route = player.route if eased is None or len(eased[1]) < 2 else eased[1]
         start = QPointF(box.center().x(), box.bottom())
-        for points, main in ((player.other_route, False), (player.route, True)):
-            if len(points) < 2:
-                continue
-            line = QPolygonF([start + QPointF((x - x0) * w, (y - y0) * h) for x, y in points])
-            tint = QColor(TARGET if player.chosen else ROUTE)
-            tint.setAlpha(235 if main else 110)
-            wide = (3.4 if player.chosen else 2.2) if main else 1.4
-            dark = QPen(QColor(0, 0, 0, 90), wide + 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-            pen = QPen(tint, wide, Qt.SolidLine if main else Qt.DashLine, Qt.RoundCap)
-            pen.setJoinStyle(Qt.RoundJoin)
-            painter.setBrush(Qt.NoBrush)
-            if main:
-                painter.setPen(dark)
-                painter.drawPolyline(line)
-            painter.setPen(pen)
-            painter.drawPolyline(line)
-            tip, back = line[-1], line[max(0, len(line) - 6)]
-            way = tip - back
-            length = math.hypot(way.x(), way.y())
-            if main and length > 4:
-                way = way / length
-                side = QPointF(-way.y(), way.x())
-                painter.setPen(Qt.NoPen)
+        x0, y0 = route[0]
+        line = [start + QPointF((x - x0) * w, (y - y0) * h) for x, y in route]
+        if math.hypot(line[-1].x() - start.x(), line[-1].y() - start.y()) < 0.3 * box.height():
+            return  # staying put
+        curve = QPainterPath(line[0])
+        for a, b in zip(line[1:], line[2:]):  # bend through the points instead of joining them
+            curve.quadTo(a, (a + b) / 2)
+        curve.lineTo(line[-1])
+        tint = QColor(TARGET if player.chosen else ROUTE)
+        tint.setAlpha(235)
+        wide = 3.4 if player.chosen else 2.2
+        painter.setBrush(Qt.NoBrush)
+        for color, width in ((QColor(0, 0, 0, 90), wide + 2), (tint, wide)):
+            painter.setPen(QPen(color, width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            painter.drawPath(curve)
+        tip, back = line[-1], line[max(0, len(line) - 6)]
+        way = tip - back
+        length = math.hypot(way.x(), way.y())
+        if length > 4:
+            way = way / length
+            side = QPointF(-way.y(), way.x())
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(tint)
+            reach = 9 if player.chosen else 7
+            painter.drawPolygon(QPolygonF([tip + way * reach, tip + side * 5, tip - side * 5]))
+
+    def _coverage(self, painter: QPainter, shown, age: float) -> None:
+        """Zones as shaded patches, man coverage as a dotted tie to the receiver."""
+        w, h = self.width(), self.height()
+        boxes = {p.id: p for p in shown.players}
+        for i, outline in shown.zones.items():
+            if i in boxes and boxes[i].group in (0, 1):
+                tint = QColor(COLORS[boxes[i].group])
+                tint.setAlpha(50)
                 painter.setBrush(tint)
-                reach = 9 if player.chosen else 7
-                painter.drawPolygon(QPolygonF([tip + way * reach, tip + side * 5, tip - side * 5]))
+                tint.setAlpha(120)
+                painter.setPen(QPen(tint, 1))
+                painter.drawPolygon(QPolygonF([QPointF(x * w, y * h) for x, y in outline]))
+        for defender, receiver in shown.guards.items():
+            if defender in boxes and receiver in boxes and boxes[defender].group in (0, 1):
+                a, b = (self._rect(boxes[i], age) for i in (defender, receiver))
+                tint = QColor(COLORS[boxes[defender].group])
+                tint.setAlpha(200)
+                painter.setPen(QPen(tint, 1.8, Qt.DotLine, Qt.RoundCap))
+                painter.drawLine(
+                    QPointF(a.center().x(), a.bottom()), QPointF(b.center().x(), b.bottom())
+                )
+        if shown.coverage:
+            font = QFont(self.font().family())
+            font.setPixelSize(14)
+            width = QFontMetricsF(font).horizontalAdvance(shown.coverage) + 20
+            rect = QRectF(8, h - 36, width, 28)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(21, 25, 30, 225))
+            painter.drawRoundedRect(rect, 4, 4)
+            painter.setPen(INK)
+            painter.setFont(font)
+            painter.drawText(rect, Qt.AlignCenter, shown.coverage)
 
     def _target_box(self, painter: QPainter, box: QRectF) -> None:
         """Corner brackets around the likely target, so it stands out without its color."""
@@ -233,7 +306,7 @@ class BoxLayer(QWidget):
         points = [QPointF(box.center().x(), box.bottom())]
         points += [QPointF(x * w, y * h) for x, y in player.ends]
         moved = points[-1] - points[0]
-        if moved.manhattanLength() < box.height() * 0.35:
+        if moved.manhattanLength() < box.height() * 0.25:
             return  # standing still
         faint = QColor(color)
         if self.watcher.shown.passing is None:
@@ -259,24 +332,43 @@ class BoxLayer(QWidget):
         painter.drawText(rect, Qt.AlignCenter, text)
         return rect
 
-    def _card(self, painter: QPainter, player: ShownPlayer, box: QRectF, color: QColor) -> None:
-        lines = player.card or [player.label or "Name not read yet"]
-        font = QFont(self.font().family())
-        font.setPixelSize(13)
-        bold = QFont(font)
+    def _card(self, painter, player: ShownPlayer, box: QRectF, color: QColor, opened: bool) -> None:
+        """Two lines while pointing at someone. All of it once opened."""
+        card = player.card or Card(player.label or "Name not read yet")
+        plain, bold, small = (QFont(self.font().family()) for _ in range(3))
+        plain.setPixelSize(13)
+        bold.setPixelSize(14)
         bold.setBold(True)
-        width = max(QFontMetricsF(bold).horizontalAdvance(line) for line in lines) + 22
-        height = 19 * len(lines) + 14
+        small.setPixelSize(11)
+        small.setBold(True)
+        # Each row: words, font, color, space above.
+        rows = [(card.title, bold, color, 0)]
+        if card.alert:
+            rows.append((card.alert, plain, TARGET, 0))
+        if opened:
+            for heading, lines in card.sections:
+                rows.append((heading, small, UNSURE, 7))
+                rows += [(line, plain, INK, 0) for line in lines]
+        else:
+            rows += [(line, plain, INK, 0) for line in card.brief]
+        width = max(QFontMetricsF(font).horizontalAdvance(text) for text, font, *_ in rows) + 24
+        height = sum(18 + space for *_, space in rows) + 14
         left = box.right() + 8 if box.right() + 8 + width < self.width() else box.left() - 8 - width
         top = min(max(4.0, box.top()), max(4.0, self.height() - height - 4))
+        if opened:  # in a top corner, over the crowd, so it doesn't chase the player around
+            if self._corner[0] != player.id:
+                self._corner = player.id, box.center().x() < self.width() / 2
+            left, top = (self.width() - width - 8 if self._corner[1] else 8), 8
         rect = QRectF(max(4.0, left), top, width, height)
         painter.setPen(QPen(color, 1))
         painter.setBrush(QColor(21, 25, 30, 238))
-        painter.drawRect(rect)
-        for i, line in enumerate(lines):
-            painter.setFont(font if i else bold)
-            painter.setPen(QColor("#e8ecef") if i else color)
-            painter.drawText(QPointF(rect.left() + 11, rect.top() + 21 + 19 * i), line)
+        painter.drawRoundedRect(rect, 4, 4)
+        y = rect.top() + 4
+        for text, font, tint, space in rows:
+            y += 18 + space
+            painter.setFont(font)
+            painter.setPen(tint)
+            painter.drawText(QPointF(rect.left() + 12, y - 1), text)
 
 
 class Panel(QWidget):
@@ -310,7 +402,9 @@ class Panel(QWidget):
         self.matchup = label()
         self.last_play = label()
         self.players = QListWidget()
-        self.players.setFixedHeight(130)
+        self.players.setFixedHeight(170)
+        self.players.setWordWrap(True)
+        self.players.setToolTip("Click a player to open their card, and again to close it")
         self.players.itemClicked.connect(self._pin)
         layout.addWidget(self.players)
         self.status = label("quiet")
@@ -344,6 +438,14 @@ class Panel(QWidget):
 
     def _pin(self, item: QListWidgetItem) -> None:
         self._overlay.pin(item.data(Qt.UserRole))
+
+    @staticmethod
+    def _row(player: ShownPlayer) -> str:
+        """Name, and what they have done so far. The part about this play changes too often."""
+        card = player.card
+        done = [line.split(": ", 1)[1] for line in card.brief if line.startswith(("Today", "Sea"))]
+        name, position = card.title.split(", ")[:2] if ", " in card.title else (card.title, "")
+        return "\n".join([f"{name}, {position}".rstrip(", "), *done])
 
     def refresh(self, watcher: Watcher) -> None:
         game = watcher.game
@@ -379,7 +481,8 @@ class Panel(QWidget):
         sound = self._overlay.sound_problem()
         count = len(watcher.shown.players)
         self.status.setText(f"{watcher.status}. Following {count} people{cost}. {sound}".strip())
-        rows = [(p.id, p.card[0]) for p in watcher.shown.players if p.card]
+        rows = [(p.id, self._row(p)) for p in watcher.shown.players if p.card]
+        rows.sort(key=lambda row: row[1])
         if rows != self._rows:
             self._rows = rows
             self.players.clear()
@@ -387,6 +490,7 @@ class Panel(QWidget):
                 item = QListWidgetItem(text)
                 item.setData(Qt.UserRole, number)
                 self.players.addItem(item)
+                item.setSelected(bool(self._overlay.layer) and number == self._overlay.layer.pinned)
         self.players.setVisible(bool(rows))
         self.layout().activate()
         self.setFixedHeight(self.layout().heightForWidth(self.width()))

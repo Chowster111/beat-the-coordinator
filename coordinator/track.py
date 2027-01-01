@@ -12,6 +12,9 @@ from .motion import PAST, Forecast, MotionModel
 
 PLAYER_YARDS = 2.05  # a standing player in a helmet
 SQUASH = 0.5  # how much shorter a yard of depth looks than a yard across, from a TV angle
+STRIDE = (
+    4.0  # how much farther to look for someone when frames come slowly, in player heights a second
+)
 LOST_AFTER = 0.8  # seconds without a detection
 
 
@@ -148,7 +151,9 @@ class PlayerTracker:
             self.pan_speed = 0.5 * self.pan_speed + 0.5 * shift / elapsed
         for t in self.tracks:
             t.box = t.box + np.tile(shift + t.velocity * elapsed, 2)
-        unused = self._match(detections, now)
+        unused = self._match(
+            detections, now, 0.45 + STRIDE * float(np.clip(elapsed - 0.1, 0, 0.15))
+        )
         for i in unused:
             track = Track(self._next_id, detections[i, :4].copy(), now)
             self._next_id += 1
@@ -176,8 +181,9 @@ class PlayerTracker:
         self.scene_cut = bool(np.abs(moved - gray).mean() > 38)
         return np.zeros(2) if self.scene_cut else shift * step
 
-    def _match(self, detections: np.ndarray, now: float) -> list[int]:
-        """Pair tracks with detections, best fit first. Returns detections left over."""
+    def _match(self, detections: np.ndarray, now: float, reach: float) -> list[int]:
+        """Pair tracks with detections, best fit first. Returns detections left over.
+        reach is how far someone can be from where they were expected, in player heights."""
         free = set(range(len(detections)))
         if not self.tracks or not free:
             return sorted(free)
@@ -192,7 +198,7 @@ class PlayerTracker:
         gap = np.linalg.norm(feet(old)[:, None] - feet(new)[None], axis=2)
         far = gap / np.maximum(old[:, 3] - old[:, 1], 1)[:, None]
         fit = overlap - 0.5 * far
-        fit[(overlap < 0.1) & (far > 0.45)] = -np.inf
+        fit[(overlap < 0.1) & (far > reach)] = -np.inf
         busy: set[int] = set()
         for flat in fit.ravel().argsort()[::-1]:
             i, j = divmod(int(flat), fit.shape[1])
