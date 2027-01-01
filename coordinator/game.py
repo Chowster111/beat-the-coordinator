@@ -157,6 +157,8 @@ class Game:
             prev_pass=float(mine[-1].is_pass) if mine else 0.5,
             prev2=float(mine[-2].is_pass) if len(mine) > 1 else 0.5,
             prev_epa=max(-4, min(4, mine[-1].points)) if mine else 0.0,
+            last_call=self._kind(mine[-1]) if mine else -1,
+            last_down=mine[-1].prediction.situation.down if mine else 0,
             miss_ol=missing(s.offense, "ol"),
             miss_rec=missing(s.offense, "rec"),
             miss_rb=missing(s.offense, "rb"),
@@ -164,6 +166,11 @@ class Game:
             miss_lb=missing(s.defense, "lb"),
             miss_db=missing(s.defense, "db"),
         )
+
+    @staticmethod
+    def _kind(play: PlayRecord) -> int:
+        """The feed doesn't tell kinds of passes apart, so neither does this."""
+        return 4 if play.is_pass else CALLS.index(play.kind)
 
     def predict(self, s: Situation, cues: Optional[Cues] = None) -> Prediction:
         with self.lock:

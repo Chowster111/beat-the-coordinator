@@ -21,6 +21,7 @@ from .track import PLAYER_YARDS, PlayerTracker, Track
 
 LOWEST = 10.0  # yards up: routes can't be drawn for a camera lower than this
 FALL = 9.5  # yards a second, each second, as seen from a raised camera
+BOX = 7.0  # yards from the ball. Matches the league's count in 69 of 100 plays of one game
 UNDER_CENTER = -3.0  # yards. A quarterback farther back is in the shotgun
 SWITCH = 1.25  # how much likelier another receiver must be before the highlight moves
 STAY = 0.5  # seconds a route name or the highlight stays put before the throw
@@ -194,7 +195,7 @@ class CallShown:
     running: float  # chance of a run
     outside: bool  # where a run would go
     look: Look
-    saw_quarterback: bool
+    seen: dict[str, float]  # cues for the call model, such as shotgun and defenders in the box
     past: Optional[PastCalls] = None
 
 
@@ -553,8 +554,6 @@ class PlayView:
         roles, seconds = self._roles, None if self._snap is None else now - self._snap
         look = self._look_of(players)
         passing = before
-        if self._situation is not None:
-            before = passing = self.playbook.pass_chance(before, self._situation, look)
         if seconds is not None:
             features = self._pass_signs()
             passing = routes.pass_chance(self.learned, before, seconds, features)
@@ -607,8 +606,8 @@ class PlayView:
             first = plays[0][1]
             past = situation and self.playbook.past(situation, look)
             names = [name for name, _ in plays[:3]]
-            saw = roles.quarterback is not None
-            shown.call = CallShown(names, 1 - said, self._outside > 0.5, look, saw, past or None)
+            seen = self._cues(tracks, look)
+            shown.call = CallShown(names, 1 - said, self._outside > 0.5, look, seen, past or None)
         for r, expected, name in zip(rows, calls, first or [None] * len(rows)):
             i, across = self._order[r], self._start[r, 1]
             place = lined_up(across, self._is_back(r))
@@ -688,6 +687,21 @@ class PlayView:
                 round(float(guess.path[:, 0].max())) if name in routes.CUTS_AT_CATCH else None,
             )
         return shown
+
+    def _cues(self, tracks, look: Look) -> dict[str, float]:
+        """What the call model wants to know, as far as it can be seen."""
+        seen = {}
+        if self._roles.quarterback is not None:
+            seen = {"shotgun": float(look.gun == "gun"), "under": float(look.gun == "under")}
+            seen["bf"] = float(sum(self._is_back(r) for r in self._roles.runners))
+        rivals = [
+            self._spots[i].spot
+            for i, t in tracks.items()
+            if t.group == 1 - self.color and i in self._spots
+        ]
+        if len(rivals) in (10, 11, 12):  # with more of them hidden the count would be too low
+            seen["box"] = float(sum(deep < BOX and abs(across) < BOX for deep, across in rivals))
+        return seen
 
     def _look_of(self, players) -> Look:
         """Who is on the field and how the quarterback stands, from where everyone lined up."""

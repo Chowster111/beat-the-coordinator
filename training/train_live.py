@@ -3,52 +3,54 @@
 from model import *
 from feat import YRS, GR, read
 import json
+import sys
+
+sys.path.insert(0, ".")
+from coordinator.habits import FEATURES  # noqa: E402
+from habit_rates import add_last_call, add_rates  # noqa: E402
 from lightgbm import LGBMRegressor
 
-F = SIT + TEN + STR
 b, state, det, M = data()
-rng = np.random.default_rng(0)
 b[VIS] = b[VIS].astype(float)
+habits = add_rates(b)
+add_last_call(b)
+F = SIT + TEN + STR + ["last_call", "last_down"]
+SHOWS = [f for f in FEATURES if f.startswith(("by_look", "by_caller_look", "by_caller_gun"))]
+SHOWS += [f for f in FEATURES if f.startswith(("by_team_look", "by_defense_look"))]
+SHOWS += [f"by_{who}_{what}" for who in ("caller", "team") for what in ("inside", "screen", "fake")]
 
 
-def mask(X):
-    X = X.copy()
-    u = rng.random(len(X))
-    X.loc[u < 0.4, VIS] = np.nan
-    for c in VIS:
-        X.loc[(u >= 0.4) & (rng.random(len(X)) < 0.35), c] = np.nan
+def seen(d, how):
+    """The plays as the app knows them: with no look at the formation, with shotgun or not,
+    with what it counts on video, or with everything."""
+    X = d[F + VIS + FEATURES].copy()
+    if how == "nothing":
+        X[VIS + SHOWS] = np.nan
+    elif how == "shotgun":
+        X[["under", "box", "bf", "mot", "by_look_box"]] = np.nan
+    elif how == "video":
+        X["mot"] = np.nan
     return X
 
 
 def fit(d):
-    return clf(300).fit(pd.concat([mask(d[F + VIS]), mask(d[F + VIS])]), np.r_[d.ai, d.ai])
+    u = np.random.default_rng(0).random(len(d))
+    parts = [(u < 0.3, "nothing"), ((u >= 0.3) & (u < 0.65), "shotgun"), (u >= 0.65, "video")]
+    X = pd.concat([seen(d[k], how) for k, how in parts] + [seen(d, "everything")])
+    return clf(300).fit(X, np.r_[*(d.ai[k] for k, _ in parts), d.ai])
 
 
-tr, te = b[b.season < 2026], b[b.season == 2026]
-m = fit(tr)
-
-
-def sc(X, n):
-    p = m.predict_proba(X)
-    k = (te.ai < 5).values
-    y = te.ai.between(2, 4).values
-    r = p[:, 2:5].sum(1) / p[:, :5].sum(1)
-    print(
-        n,
-        "exact",
-        round((p.argmax(1) == te.ai).mean(), 4),
-        "run/pass",
-        round(((r > 0.5) == y)[k].mean(), 4),
-    )
-
-
-X = te[F + VIS].copy()
-sc(X, "all formation cues")
-X1 = X.copy()
-X1[["under", "box", "bf", "mot"]] = np.nan
-sc(X1, "shotgun and tempo only")
-X1[VIS] = np.nan
-sc(X1, "no cues")
+if "--score" in sys.argv:
+    te = b[b.season == 2026]
+    m = fit(b[b.season < 2026])
+    for how in ("nothing", "shotgun", "video", "everything"):
+        p = m.predict_proba(seen(te, how))
+        run_or_pass = (te.ai < 5).values
+        passing = p[:, 2:5].sum(1) / p[:, :5].sum(1) > 0.5
+        print(f"2026, knowing {how:10s} exact {(p.argmax(1) == te.ai).mean():.1%},"
+              f" run or pass {(passing == te.ai.between(2, 4))[run_or_pass].mean():.1%}")  # fmt: skip
+    raise SystemExit
+json.dump(habits, open("coordinator/data/habits.json", "w"), separators=(",", ":"))
 # expected points of a situation, for live grading
 C = ["season", "ep", "down", "ydstogo", "yardline_100", "half_seconds_remaining", "goal_to_go"]
 e = pd.concat(
@@ -122,6 +124,7 @@ pickle.dump(
         ep=ep.booster_.model_to_string(),
         F=F,
         VIS=VIS,
+        HABITS=FEATURES,
         EF=EF,
         SIT=SIT,
         STR=STR,

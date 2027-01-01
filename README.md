@@ -77,8 +77,9 @@ It sends one still frame before a snap and five after the play. The panel shows 
 
 | Part | Result | Tested on |
 |---|---|---|
-| Run or pass | 73% right, 77% with the formation known | 2026 plays the models had not seen |
-| Exact call out of seven | 56% right | The same plays |
+| Run or pass | 72% right, 76% knowing shotgun or under center, 77% when the box and backs are counted too | 2026 plays through week 16 the models had not seen |
+| Exact call out of seven | 55% right, 60% and 61% with the same cues | The same plays |
+| One recent game, Ravens at Bengals, December 31, 2026 | Run or pass right on 108 of 133 plays (81%). Always saying pass: 71%. 73 of 78 when at least 70% sure. 56 of 87 throws went to one of the three likeliest targets | Replayed from play-by-play, no video |
 | Gain from the optimal call | about +0.07 points a play, give or take 0.03 | The same plays |
 | Movement, 1 second ahead | typical miss 1.3 yards, 1.5 for a straight line | Held-out plays from one 2017 game |
 | Run or pass from movement | 81% right 0.6 seconds after the snap, 89% at 1.2 | Held-out plays from one 2017 game |
@@ -147,7 +148,8 @@ Run from the repository root.
     python training/replay.py        # the replay game, then two scripts that add to it
     python training/sim.py
     python training/guard.py
-    python training/train_live.py    # models.pkl and teams.json
+    python training/train_live.py    # models.pkl, teams.json and habits.json. --score tests on 2026 first
+    python training/replay_recent.py 401873156 2026_17_BAL_CIN    # recent.json, the game in replay.html
     python training/build_app.py     # lineups.json and pool.npz
     python training/train_motion.py  # motion.json
     python training/train_routes.py  # play_reader.json

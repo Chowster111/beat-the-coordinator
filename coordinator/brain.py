@@ -11,6 +11,7 @@ from pathlib import Path
 import lightgbm as lgb
 import numpy as np
 
+from .habits import Habits
 from .models import Cues, Player, Prediction, Situation
 
 DATA = Path(__file__).parent / "data"
@@ -31,6 +32,8 @@ class Brain:
         self.feature_names: list[str] = saved["F"]
         self.value_names: list[str] = saved["SIT"] + saved["STR"]
         self.cue_names: list[str] = saved["VIS"]
+        self._habit_names: list[str] = saved["HABITS"]
+        self._habits = Habits(folder / "habits.json")
         self._ridge = saved["ridge"]
         self._calls = lgb.Booster(model_str=saved["pred"])
         self._points = lgb.Booster(model_str=saved["ep"])
@@ -100,6 +103,8 @@ class Brain:
         seen = cues.known()
         row = [float(features[name]) for name in self.feature_names]
         row += [seen.get(name, np.nan) for name in self.cue_names]
+        habits = self._habits.features(situation, cues)
+        row += [habits[name] for name in self._habit_names]
         chances = self._calls.predict(np.array([row], float))[0]
         values = self._call_values(features)
         fourth, to_goal = situation.down == 4, situation.yards_to_goal

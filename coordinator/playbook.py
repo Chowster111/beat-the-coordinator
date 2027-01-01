@@ -111,7 +111,6 @@ class Playbook:
         self.defenses: dict[str, str] = saved["defenses"]
         self._counts: dict[str, dict[str, list[float]]] = saved["counts"]
         self._teams: dict[str, dict[str, list[float]]] = saved["teams"]  # this season, any caller
-        self._league, self._weight = saved["league"], saved["weight"]
 
     def _add_up(self, rows: dict, people: Optional[str], gun: Optional[str], when: str):
         total = np.zeros(5 + len(self.names))
@@ -137,7 +136,7 @@ class Playbook:
             if plays < ENOUGH or charted < ENOUGH / 3 or people == "":
                 continue
             words = [f"{people} personnel"] * bool(people)
-            words += [{"gun": "shotgun", "under": "under center"}[gun]] * bool(gun)
+            words += [{"gun": "shotgun", "under": "under center"}[gun]] if gun else []
             order = np.argsort(-row[5:])[:3]
             return PastCalls(
                 who, ", ".join([*words, NEEDS[when]]), int(plays),
@@ -146,16 +145,3 @@ class Playbook:
                 [(self.names[i], float(row[5 + i] / charted)) for i in order],
             )  # fmt: skip
         return None
-
-    def pass_chance(self, before: float, s: Situation, look: Look) -> float:
-        """Moves the chance of a pass by how this coordinator differs from everyone else."""
-        when = need(s.down, s.distance)
-        usual = self._league.get(f"{look.gun}|{when}")
-        row = self._add_up(self._counts.get(s.offense, {}), None, look.gun, when)
-        if usual is None or not row[0]:
-            return before
-        rate = (row[1] + 30 * usual) / (row[0] + 30)
-        before = min(0.97, max(0.03, before))
-        odds = np.log(before / (1 - before))
-        odds += self._weight * (np.log(rate / (1 - rate)) - np.log(usual / (1 - usual)))
-        return float(1 / (1 + np.exp(-odds)))

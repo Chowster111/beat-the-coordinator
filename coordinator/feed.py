@@ -142,6 +142,10 @@ class EspnFeed:
         down, to_goal = spot.get("down"), spot.get("yardsToEndzone")
         if not offense or down not in (1, 2, 3, 4) or not to_goal:
             return None
+        # On some punts ESPN counts from the wrong end, but the text ("CIN 45") is right.
+        text = re.fullmatch(r"(\w+) (\d+)", spot.get("possessionText") or "")
+        if text and team_name(text[1]) in self.game.teams:
+            to_goal = 100 - int(text[2]) if team_name(text[1]) == offense else int(text[2])
         defense = self.game.other(offense)
         return Situation(
             offense, defense, down, spot["distance"], to_goal,

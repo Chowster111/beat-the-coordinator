@@ -22,6 +22,7 @@ from .track import PlayerTracker, Track
 from .vision import FormationReading, FrameReader, PlayReading, ReadingFailed
 
 OFFENSE = ("qb", "rb", "rec", "ol")
+STEADY = 0.3  # seconds a formation is seen before it counts
 READ_GAP = 6.0  # seconds between automatic readings
 
 
@@ -121,6 +122,7 @@ class Watcher:
         self._frame: Optional[tuple[np.ndarray, list[tuple[int, np.ndarray]]]] = None
         self._play_frames: deque = deque(maxlen=60)
         self._last_read = -READ_GAP
+        self._seen: tuple[dict, float] = {}, 0.0  # the formation on video, and since when
         self._side_color: dict[str, int] = {}  # which jersey color each side wears
         self._stop = threading.Event()
 
@@ -209,10 +211,17 @@ class Watcher:
             before.chances[1] / max(before.chances[0] + before.chances[1], 1e-6) if before else 0.4,
         )
         game, call = self.game, play.call
-        if game and game.pending and call and call.saw_quarterback:
-            if "shotgun" not in game.cues.known():
-                gun = float(call.look.gun == "gun")
-                game.observe({"shotgun": gun, "under": 1 - gun}, None, [], "video")
+        if game and game.pending and call:
+            if call.seen != self._seen[0]:
+                self._seen = call.seen, now
+            known, source = game.cues.known(), game.cues.source
+            new = {
+                name: value
+                for name, value in call.seen.items()
+                if known.get(name) != value and source.get(name, "video") == "video"
+            }
+            if new and now - self._seen[1] >= STEADY:
+                game.observe(new, None, [], "video")
         return play
 
     def _target_share(self, player: Player) -> float:

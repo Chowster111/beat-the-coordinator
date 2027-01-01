@@ -132,6 +132,8 @@ Between detections, the overlay slides each box along at the player's current sp
 | File | Contents | Learned from |
 | --- | --- | --- |
 | `models.pkl` | Call classifier (LightGBM), points per call (ridge regression), expected points | nflverse plays with FTN charting |
+| `habits.json` | How often each coordinator and team passes, and runs outside, in each kind of spot. `Habits` (habits.py) turns it into inputs for the call classifier | nflverse plays and the public play-caller list |
+| `web/recent.json` | One finished game: what the app said before each snap, and what was called | ESPN feed and nflverse, by training/replay_recent.py |
 | `teams.json` | Team strength, player usage, quarterback ratings | nflverse, through week 17 of 2026 |
 | `lineups.json` | Rosters with jersey numbers, routes and coverage results | nflverse rosters, snaps and participation |
 | `pool.npz` | Real plays for simulations, failures included | nflverse plays |
@@ -148,8 +150,9 @@ The player detector (YOLOX), the speech model (Parakeet) and the jersey reader (
 
 | Part | Result | Tested on |
 | --- | --- | --- |
-| Run or pass | 73% right, 77% with the formation known | 2026 plays the models had not seen |
-| Exact call out of seven | 56% right | The same plays |
+| Run or pass | 72% right, 76% knowing shotgun or under center, 77% when the box and backs are counted too | 2026 plays through week 16 the models had not seen |
+| Exact call out of seven | 55% right, 60% and 61% with the same cues | The same plays |
+| One recent game, Ravens at Bengals, December 31, 2026 | Run or pass right on 108 of 133 plays (81%). Always saying pass: 71%. 73 of 78 when at least 70% sure. 56 of 87 throws went to one of the three likeliest targets | Replayed from play-by-play, no video |
 | Failure rates | Incompletions, sacks and interceptions within about 2 points of real rates | 6,000 real 2026 plays |
 | Movement, 1 second ahead | Typical miss 1.3 yards, against 1.5 for a straight line | Held-out plays from the one 2017 game |
 | Run or pass from movement | 81% right 0.6 seconds after the snap, 89% at 1.2 | Held-out plays from the same game |

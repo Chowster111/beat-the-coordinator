@@ -91,6 +91,54 @@ window.Field = (() => {
     camP = null;
     draw(0);
   };
+  // Predicted routes, drawn until the snap. rows: {player: {path: [[downfield, across]...], hot}}
+  let plan = {};
+  const draws = () => {
+    if (!G3) return;
+    if (G3.plan) {
+      G3.remove(G3.plan);
+      free(G3.plan);
+      G3.plan = null;
+    }
+    const g = new THREE.Group();
+    P.forEach((p) => {
+      const r = p.s && plan[p.n];
+      if (!r) return;
+      const m = new THREE.MeshBasicMaterial({ color: r.hot ? "#ffe23d" : "#ffffff" }),
+        q = r.path.map((v) => new THREE.Vector3(XX(v[1]), 0.12, Z(v[0]))),
+        thick = r.hot ? 0.24 : 0.15;
+      for (let i = 1; i < q.length; i++) {
+        g.add(
+          new THREE.Mesh(
+            new THREE.TubeGeometry(new THREE.LineCurve3(q[i - 1], q[i]), 1, thick, 8),
+            m,
+          ),
+        );
+        const joint = new THREE.Mesh(new THREE.SphereGeometry(thick, 10, 8), m);
+        joint.position.copy(q[i - 1]);
+        g.add(joint);
+      }
+      const e = q[q.length - 1],
+        dir = e.clone().sub(q[q.length - 2]).normalize(),
+        tip = new THREE.Mesh(new THREE.ConeGeometry(thick * 3.2, thick * 7, 12), m);
+      tip.position.copy(e).addScaledVector(dir, thick * 3);
+      tip.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      g.add(tip);
+    });
+    G3.add(g);
+    G3.plan = g;
+  };
+  const plan2 = (t, X, Y) =>
+    t <= 0 &&
+    P.forEach((p) => {
+      const r = p.s && plan[p.n];
+      if (!r) return;
+      cx.strokeStyle = r.hot ? "#ffe23d" : "#fff";
+      cx.lineWidth = r.hot ? 5 : 3;
+      cx.beginPath();
+      r.path.forEach((v, i) => cx[i ? "lineTo" : "moveTo"](X(v[0]), Y(v[1])));
+      cx.stroke();
+    });
   const R = {
     0: ["SCREEN", "SHALLOW CROSS/DRAG", "QUICK OUT", "SLANT", "SWING", "HITCH/CURL", "TEXAS/ANGLE"],
     1: ["HITCH/CURL", "IN/DIG", "DEEP OUT", "SLANT", "QUICK OUT", "TEXAS/ANGLE"],
@@ -363,6 +411,7 @@ window.Field = (() => {
       cx.fillStyle = "#111a";
       cx.fillRect(X(O.y), 0, u * 10, h);
     }
+    plan2(t, X, Y);
     cx.lineWidth = 3;
     cx.strokeStyle = "#fff";
     cx.beginPath();
@@ -1790,8 +1839,10 @@ window.Field = (() => {
     if (R3) {
       if (t == 0 && dirty) {
         build();
+        draws();
         dirty = false;
       }
+      if (G3.plan) G3.plan.visible = t <= 0 && !S;
       draw3(t);
       return;
     }
@@ -1813,9 +1864,16 @@ window.Field = (() => {
     },
     setup(...a) {
       cancelAnimationFrame(raf);
+      plan = {};
       setup(...a);
     },
+    plan(rows) {
+      plan = rows;
+      if (G3) draws();
+      P.length && !S && draw(0);
+    },
     run(...a) {
+      plan = {};
       ball = { path: ball.path };
       S = null;
       run(...a);

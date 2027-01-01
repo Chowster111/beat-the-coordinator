@@ -33,25 +33,32 @@
             ><input type="range" id="pos" min="0" value="0" aria-label="Play in game" />
           </div>
           <div id="res" aria-live="polite"></div>
-          <h2 id="simh">Run the play</h2>
+          <div class="ctl"><button id="real" hidden>Show the real play in 3D</button></div>
+          <canvas id="fld" role="img" aria-label="Field with 22 players and the predicted routes"></canvas>
+          <div class="ctl" id="cams" role="group" aria-label="Camera">
+            <button data-v="back">Behind</button
+            ><button data-v="side">Sideline</button><button data-v="top" aria-pressed="true">Above</button
+            ><button data-v="low">Field level</button>
+          </div>
+          <div id="play3">
+            <h3 id="pn"></h3>
+            <ul id="pl"></ul>
+            <p id="pw"></p>
+          </div>
+          <h2>The whole game, snap by snap</h2>
+          <p class="s">
+            Blue: it had run or pass right, or the kick. Red with a line through it: it missed. Tap
+            one to go there.
+          </p>
+          <div id="all"></div>
+          <div class="st" id="score"></div>
+          <h2 id="simh">Try another call</h2>
           <p class="s">
             Results are drawn from the 300 most similar real plays from 2022 to 2025. The movement
             and lineups are an illustration, not tracked motion.
           </p>
           <div class="ctl" id="opts" role="group" aria-label="Call to simulate"></div>
-          <canvas id="fld" role="img" aria-label="Field with 22 players"></canvas>
-          <div class="ctl">
-            <button id="go">Run it</button
-            ><span
-              id="cams"
-              role="group"
-              aria-label="Camera"
-              style="display: flex; flex-wrap: wrap; gap: 4px"
-              ><button data-v="back" aria-pressed="true">Behind</button
-              ><button data-v="side">Sideline</button><button data-v="top">Above</button
-              ><button data-v="low">Field level</button></span
-            ><b id="simt" aria-live="polite"></b>
-          </div>
+          <div class="ctl"><button id="go">Run it</button><b id="simt" aria-live="polite"></b></div>
           <div class="st" id="sims"></div>
           <p id="bad"></p>
           <h2>Who is on whom</h2>
@@ -72,7 +79,7 @@
         <div class="in">
           <h2 id="ph"></h2>
           <p>
-            Usage over weeks 10 to 15, among players active for this game. Points are expected
+            Usage from week 11 on, among players active for this game. Points are expected
             points added per target or carry.
           </p>
           <div class="two">
@@ -93,16 +100,23 @@
         <div class="in">
           <h2>How it did on the whole 2026 season</h2>
           <div class="st">
-            <div><b>73%</b>Run or pass predicted correctly</div>
-            <div><b>56%</b>Exact call predicted, out of seven</div>
+            <div><b>72%</b>Run or pass predicted correctly</div>
+            <div><b>55%</b>Exact call predicted, out of seven</div>
             <div><b>77%</b>Run or pass, once the formation is visible</div>
             <div><b>+0.07</b>Estimated points per play from the optimal call</div>
           </div>
           <div class="two">
             <p>
-              The models learned from 2022 to 2025 and never saw 2026. The formation figure uses
-              charted shotgun, box count, backfield and motion, which is what a video reader would
-              supply. This replay doesn't use it.
+              The models learned from 2022 to 2025 for these figures. For the game above they also
+              had 2026 up to the week before, and never saw the game itself. This is play-by-play
+              data, not video: shotgun or under center comes from the official play description,
+              which the overlay would read from the picture.
+            </p>
+            <p>
+              Nobody has published the routes run in this game, so the predicted routes can't be
+              checked here. On 2025 passes the app had the route right 26% of the time out of 13, and
+              in its top three 56%. The types of passes aren't published yet either. Play names are
+              our own reading.
             </p>
             <p>
               Treat the optimal call as a lean. It suggests play-action on about half of all snaps,

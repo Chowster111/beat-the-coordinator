@@ -5,7 +5,9 @@
     i = 0,
     T = null,
     shown = false;
-  const pass = (a) => a > 1 && a < 5,
+  const pass = (a) => (a > 1 && a < 5) || a == 7, // 7 is a pass whose type isn't published yet
+    kick = (a) => a == 5 || a == 6,
+    hit = (p) => (kick(p.a) ? p.pr == p.a : p.xp > 0.5 == pass(p.a)),
     ord = ["", "1st", "2nd", "3rd", "4th"],
     sg = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2);
   const bar = (v) => {
@@ -19,13 +21,13 @@
     $("sc").textContent =
       `${p.o} ${p.s[0]}, ${p.d} ${p.s[1]}. ${p.q > 4 ? "Overtime" : "Quarter " + p.q}, ${p.t}`;
     const past = G.plays.slice(0, i + (shown ? 1 : 0)),
-      sc = past.filter((x) => x.a < 5);
+      sc = past.filter((x) => !kick(x.a));
     $("tally").textContent = past.length
-      ? `Exact call right ${past.filter((x) => x.a == x.pr).length} of ${past.length}. Run or pass right ${sc.filter((x) => pass(x.a) == pass(x.pr)).length} of ${sc.length}`
-      : "New York at Detroit, December 28, 2026, replayed snap by snap";
+      ? `Run or pass right ${sc.filter(hit).length} of ${sc.length}`
+      : "Ravens at Bengals, December 31, 2026, replayed snap by snap";
     $("sit").textContent = `${ord[p.dn]} and ${p.yd >= p.y ? "goal" : p.yd} at ${spot}`;
     $("ctx").textContent =
-      `${p.o} has the ball, ${G.P[p.o].qb} at quarterback. Snap ${i + 1} of ${G.plays.length}.`;
+      `${p.o} has the ball, ${G.P[p.o].qb} at quarterback${p.gun == null ? "" : p.gun ? ", in the shotgun" : ", under center"}. Snap ${i + 1} of ${G.plays.length}.`;
     $("pc").textContent = G.calls[p.pr];
     $("pp").textContent =
       `${Math.round(p.p[p.pr])}% likely. ${p.dn < 4 ? Math.round(((p.p[2] + p.p[3] + p.p[4]) / Math.max(1, p.p[0] + p.p[1] + p.p[2] + p.p[3] + p.p[4])) * 100) + "% pass overall" : ""}`;
@@ -36,7 +38,7 @@
       '<div class="row"><span>Call</span><span>Chance they call it</span><span>Expected points added</span></div>' +
       G.calls
         .map((c, j) =>
-          p.p[j] < 1 && !p.k[j]
+          j > 6 || (p.p[j] < 1 && !p.k[j])
             ? ""
             : `<div class="row ${j == p.pr ? "P" : ""} ${j == p.op ? "O" : ""}"><b>${c}</b><span class="m a"><i style="width:${p.p[j]}%"></i>${Math.round(p.p[j])}%</span><span class="m o">${p.k[j] ? bar(p.v[j]) + sg(p.v[j]) : '<span class="off">Too rare here to rate</span>'}</span></div>`,
         )
@@ -46,8 +48,13 @@
       : "";
     sim(p);
     $("res").innerHTML = shown
-      ? `<b>They called: ${E(G.calls[p.a])}.</b> ${p.a == p.pr ? "The prediction was right." : pass(p.a) == pass(p.pr) && p.a < 5 && p.pr < 5 ? "Right on run or pass, wrong on the type." : "The prediction missed."} Worth ${sg(p.e)} points.<br><span class="s">${E(p.x)}</span>`
+      ? `<b>They called: ${E(G.calls[p.a])}. ${hit(p) ? "Right" : "Missed"}${kick(p.a) ? "" : " on run or pass"}${p.a < 2 && p.pr < 2 && hit(p) ? (p.a == p.pr ? ", and on inside or outside" : ", wrong on inside or outside") : ""}.</b><br>${E(p.x)}${aim(p)}`
       : '<span class="s">Waiting for the snap. Press Next snap to see what they called.</span>';
+    $("real").hidden = !shown || !p.real;
+    plan(p);
+    document
+      .querySelectorAll("#all button")
+      .forEach((b, j) => b.toggleAttribute("aria-current", j == i));
     $("next").textContent = shown ? "Next situation" : "Next snap";
     $("pos").value = i;
     const t = G.P[p.o],
@@ -76,6 +83,38 @@
     $("out").textContent =
       `${p.o} offense: ${O(t.out.filter((x) => ["ol", "rec", "rb", "qb"].includes(x[1])))}. ${p.d} defense: ${O(G.P[p.d].out.filter((x) => ["dl", "lb", "db"].includes(x[1])))}.`;
   };
+  // whether the throw went to one of the three the app expected
+  const aim = (p) => {
+    const w = p.real && p.real.who;
+    if (p.a != 7 || !w || p.real.s[3] == 3 || p.real.s[3] == 4) return "";
+    const k = p.plan.to.indexOf(w);
+    return `<br>Thrown to ${E(w)}, ${k < 0 ? "not one of the three expected" : ["the one expected most", "expected second", "expected third"][k]}.`;
+  };
+  const nice = (r) => r.toLowerCase().split("/").pop().replace("angle", "angle route"),
+    plan = (p) => {
+      const q = p.plan;
+      $("play3").hidden = !q;
+      if (!q) return;
+      const go = Math.round(p.xp * 100);
+      $("pn").textContent =
+        (p.xp > 0.5 ? "Likely pass play: " : `Likely a run (${100 - go}%). If they pass: `) +
+        q.play.toLowerCase();
+      $("pl").innerHTML = Object.entries(q.routes)
+        .map(([n, r]) => `<li class="${n == q.to[0] ? "hot" : ""}"><b>${E(n)}</b> ${nice(r[0])}</li>`)
+        .join("");
+      $("pw").textContent =
+        `Most likely targets: ${q.to.join(", ")}. ` +
+        (q.past
+          ? `${q.past[0]} called a pass on ${q.past[3]}% of ${q.past[2]} past plays here (${q.past[1]}).`
+          : "");
+      if (!shown)
+        Field.plan(
+          Object.fromEntries(
+            Object.entries(q.routes).map(([n, r]) => [n, { path: r[1], hot: n == q.to[0] }]),
+          ),
+        );
+      else Field.plan({});
+    };
   let sk = "",
     sc = 0;
   const bad = (v) => {
@@ -155,8 +194,8 @@
     cover(p);
     form(p);
   };
-  const form = (p) => {
-    Field.setup(G.L, p.o, p.d, { y: p.y, yd: p.yd, guard: gfor(p), man, home: "DET" });
+  const form = (p, L) => {
+    Field.setup(L || G.L, p.o, p.d, { y: p.y, yd: p.yd, guard: gfor(p), man, home: G.home });
     $("simt").textContent = "";
   };
   const sim = (p) => {
@@ -197,6 +236,28 @@
     form(p);
     Field.run(+sc, a.slice(k, k + 4), h, G.routes, (t) => ($("simt").textContent = t + "."));
   };
+  // The snap as it really went: yards, side and player are real, the movement is made up
+  const withHim = (p) => {
+    const w = p.real.who,
+      L = structuredClone(G.L),
+      t = L[p.o],
+      run = p.a < 2;
+    if (!w || p.real.s[3] == 4) return L;
+    const all = ["rb", "te", "wr"].flatMap((k) => t[k].map((z, j) => [k, j, z[0]])),
+      at = all.find((q) => q[2] == w);
+    if (run ? at && at[0] == "rb" : at) return L;
+    const no = (G.all[p.o].find((x) => x[0] == w) || [0, 0])[1],
+      [k, j] = run ? ["rb", 0] : ["wr", 2];
+    t[k][j] = [w, no, t[k][j][2], 1, t[k][j][4]];
+    return L;
+  };
+  $("real").onclick = () => {
+    const p = G.plays[i],
+      w = p.real.who.replace(/ (Jr\.?|Sr\.?|II|III|IV)$/, "").split(" ").slice(1).join(" ");
+    form(p, withHim(p));
+    $("fld").scrollIntoView({ block: "center", behavior: "smooth" });
+    Field.run(p.a == 7 ? 4 : p.a, p.real.s, { [w]: 1e6 }, G.routes, () => {});
+  };
   const stop = () => {
     clearInterval(T);
     T = null;
@@ -229,6 +290,14 @@
     shown = false;
     draw();
   };
+  $("all").onclick = (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    stop();
+    i = +b.dataset.i;
+    shown = false;
+    draw();
+  };
   $("play").onclick = () => {
     if (T) return stop();
     $("play").textContent = "Pause";
@@ -236,13 +305,28 @@
     T = setInterval(fwd, 2600);
   };
   Field.mount($("fld"));
-  fetch("game.json")
+  Field.view("top"); // the routes are easiest to read from above
+  fetch("recent.json")
     .then((r) => r.json())
     .then((d) => {
       G = d;
       $("pos").max = d.plays.length - 1;
-      i = 8;
-      shown = true;
+      $("all").innerHTML = d.plays
+        .map(
+          (p, j) =>
+            `<button data-i="${j}" class="${hit(p) ? "" : "no"}" title="${p.o}, ${ord[p.dn]} and ${p.yd}: ${hit(p) ? "right" : "missed"}" aria-label="Snap ${j + 1}, ${hit(p) ? "right" : "missed"}"></button>`,
+        )
+        .join("");
+      const c = d.score,
+        pc = (a, b) => Math.round((100 * a) / b) + "%";
+      $("score").innerHTML = [
+        [`${c.right} of ${c.plays}`, `run or pass right (${pc(c.right, c.plays)})`],
+        [pc(c.always, c.plays), "if you had said pass every time"],
+        [`${c.sure_right} of ${c.sure}`, "right when it was at least 70% sure"],
+        [`${c.three} of ${c.throws}`, "throws went to one of its top three targets"],
+      ]
+        .map((x) => `<div><b>${x[0]}</b>${x[1]}</div>`)
+        .join("");
       draw();
     })
     .catch(
