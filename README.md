@@ -158,6 +158,7 @@ The season and the replay week are set in the scripts. `training/graphics/` buil
 
     python tests/test_listen.py
     python tests/test_routes.py
+    python tests/test_field.py
     python tests/test_game.py        # these two need training/download.py first
     python tests/test_feed.py
 
