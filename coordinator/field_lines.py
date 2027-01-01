@@ -1,25 +1,30 @@
-"""Measures the picture of the field with its own yard lines, which are 5 yards apart.
+"""Works out where the camera is from the yard lines, which are 5 yards apart.
 
 Ground (playview.py) first guesses the camera from the size of the players. That can be off by
-half for how far away things are. This changes the guess until the white lines in the picture
-land 5 yards apart.
+a lot for how far away things are, and says little about which way the field runs. Here the
+white lines in the picture settle both: on the field they must be parallel and 5 yards apart.
 """
 
 from __future__ import annotations
+
+from itertools import product
+from typing import Optional
 
 import numpy as np
 from scipy.optimize import minimize
 
 APART = 5.0  # yards between lines
-MOST = 4000  # points of paint to look at
-BEHIND, AHEAD, ACROSS = 14.0, 32.0, 24.0  # yards from the ball worth looking at
-TRUST = np.array([0.15, 0.6, 0.6, 0.1])  # how far off the first guess tends to be:
-#   size, slope and slant as logarithms, and tilt in radians
-SHARP = 0.5  # yards: paint closer than this to a line counts as on it
+SHARP = 0.35  # yards: an end of a line closer than this to where it should be counts as right
+SIZES = np.linspace(-0.3, 0.3, 7)  # how far off the players' size may be, as logarithms
+SLOPES = np.geomspace(0.02, 0.6, 14)  # how much taller a player looks a pixel lower down
+SLANTS = np.geomspace(0.06, 0.85, 22)  # a yard of depth against a yard across
+CAMERA = 55.0  # yards from a usual camera to the play
+MOST = 64  # dashes to look at
+ENOUGH = 0.45  # how well the lines must fit
 
 
 def find_paint(frame: np.ndarray, boxes: np.ndarray) -> np.ndarray:
-    """Points on thin white marks on the grass, in pixels."""
+    """A mask of thin white marks on the grass, the size of the frame or 1280 across."""
     import cv2
 
     scale = min(1.0, 1280 / frame.shape[1])
@@ -31,81 +36,146 @@ def find_paint(frame: np.ndarray, boxes: np.ndarray) -> np.ndarray:
     marks = (thin > 28) & (strong < 110) & on_field
     for x1, y1, x2, y2 in (np.asarray(boxes) * scale).astype(int):
         marks[max(0, y1 - 3) : max(0, y2 + 3), max(0, x1 - 3) : max(0, x2 + 3)] = False
-    y, x = np.nonzero(marks)
-    if len(x) > MOST:
-        keep = np.random.default_rng(0).choice(len(x), MOST, replace=False)
-        x, y = x[keep], y[keep]
-    return np.c_[x, y] / scale
+    return marks.astype(np.uint8)
 
 
-def on_lines(downfield: np.ndarray) -> float:
-    """0 to 1: how well points sit on evenly spaced lines, every one of them painted."""
-    if len(downfield) < 200:
-        return 0.0
-    phase = np.angle(np.exp(2j * np.pi * downfield / APART).mean()) * APART / (2 * np.pi)
-    place = (downfield - phase) / APART
-    near = np.exp(-0.5 * ((place - np.round(place)) * APART / SHARP) ** 2)
-    teeth = np.round(place).astype(int)
-    filled = np.bincount(teeth - teeth.min(), near)
-    filled = np.minimum(filled / (0.35 * filled.mean() + 1e-9), 1)
-    chance = np.sqrt(2 * np.pi) * SHARP / APART  # what scattered points would score
-    return float((near.mean() - chance) / (1 - chance) * filled.mean())
+def find_marks(frame: np.ndarray, boxes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Long straight marks as (lines, 2 ends, x and y), longest first, each once. Then the
+    short dashes, which are mostly hash marks, as (dashes, x and y)."""
+    import cv2
 
-
-def measure(ground, paint: np.ndarray, feet: np.ndarray) -> bool:
-    """Adjust ground in place. False when the lines don't settle it. feet are the players'.
-
-    From the sideline, the lines say nothing about distance across the field, so the players
-    keep the spread they had."""
-    ball = ground.to_picture(np.zeros((1, 2)))
-    first = ground.camera()
-    spread = np.std(ground.to_field(feet)[:, 1])
-
-    def spots():
-        return ground.to_field(paint)
-
-    def near(points):
-        return (points[:, 0] > -BEHIND) & (points[:, 0] < AHEAD) & (np.abs(points[:, 1]) < ACROSS)
-
-    def change_to(change):
-        ground.adjust(first, change, ball)
-        if ground.sideways:
-            now = np.std(ground.to_field(feet)[:, 1])
-            ground.adjust(first, change + [0, 0, np.log(now / spread), 0], ball)
-
-    def score(change):
-        change_to(change)
-        points = spots()
-        inside = near(points)
-        return on_lines(points[inside, 0]) - 0.03 * float(((change / TRUST) ** 2).sum())
-
-    start = score(np.zeros(4))
-    tries = [
-        np.array([size, slope, slant, tilt])
-        for size in (-0.12, 0.0, 0.12)
-        for slope in (-0.5, -0.25, 0.0, 0.25, 0.5, 0.9)
-        for slant in ([0.0] if ground.sideways else np.linspace(-0.8, 1.2, 16))
-        for tilt in (-0.12, 0.0, 0.12)
-    ]
-    whole, paint = paint, paint[::4]  # a rough look is enough to choose where to start
-    tries.sort(key=score, reverse=True)
-    paint = whole
-    simplex = np.vstack([np.zeros(4), np.diag([0.04, 0.08, 0.05, 0.03])])
-    best = max(
-        (
-            minimize(
-                lambda c: -score(c),
-                t,
-                method="Nelder-Mead",
-                options=dict(initial_simplex=t + simplex, maxfev=160, xatol=1e-3, fatol=1e-4),
-            )
-            for t in tries[:6]
-        ),
-        key=lambda found: -found.fun,
+    paint = find_paint(frame, boxes)
+    wide = paint.shape[1]
+    _, _, stats, middles = cv2.connectedComponentsWithStats(paint)
+    length = np.hypot(stats[:, 2], stats[:, 3])
+    short = (length > 0.005 * wide) & (length < 0.05 * wide) & (stats[:, 4] > 6)
+    short &= stats[:, 4] < 0.25 * length**2  # long and thin
+    dashes = middles[short] * frame.shape[1] / wide
+    if len(dashes) > MOST:
+        dashes = dashes[np.linspace(0, len(dashes) - 1, MOST).astype(int)]
+    found = cv2.HoughLinesP(
+        paint, 1, np.pi / 360, 40, minLineLength=0.08 * wide, maxLineGap=0.011 * wide
     )
-    good = -best.fun > max(0.25, start + 0.03)
-    if good:
-        change_to(best.x)
-    else:
-        ground.adjust(first, np.zeros(4), ball)
-    return good
+    if found is None:
+        return np.zeros((0, 2, 2)), dashes
+    found = found.reshape(-1, 2, 2).astype(float)
+    kept: list[np.ndarray] = []
+    for line in sorted(found, key=lambda q: -np.linalg.norm(q[1] - q[0])):
+        for other in kept:
+            along = (other[1] - other[0]) / np.linalg.norm(other[1] - other[0])
+            away = (line - other[0]) @ np.array([-along[1], along[0]])
+            if np.abs(away).max() < 0.007 * wide:
+                break
+        else:
+            kept.append(line)
+    return np.array(kept[:40]) * frame.shape[1] / wide, dashes
+
+
+def _rows(dashes, yard, slope, slant, turn, middle, center) -> np.ndarray:
+    """Hash marks run downfield in straight rows. The share of dashes that have others at the
+    same distance across the field, for each camera."""
+    yard, slope, slant, turn = (np.asarray(v, float)[:, None] for v in (yard, slope, slant, turn))
+    size = np.maximum(yard + slope * (dashes[None, :, 1] - middle), 0.1 * yard)
+    across = (dashes[None, :, 0] - center) / size
+    depth = (1 / yard - 1 / size) * yard / (slope * slant)
+    place = np.cos(turn) * depth - np.sin(turn) * across
+    near = np.exp(-0.5 * ((place[:, :, None] - place[:, None]) / 0.3) ** 2).sum(2) - 1
+    return np.minimum(near / 5, 1).mean(1)
+
+
+def _fit(lines, weight, yard, slope, slant, middle, center) -> tuple[np.ndarray, np.ndarray]:
+    """How well cameras explain the lines, 0 to 1, and which way downfield is for each, as an
+    angle. yard, slope and slant are arrays, one entry per camera."""
+    yard, slope, slant = (np.asarray(v, float)[:, None, None] for v in (yard, slope, slant))
+    x, y = lines[None, :, :, 0], lines[None, :, :, 1]
+    size = yard + slope * (y - middle)  # pixels per yard at that height
+    good = size.min((1, 2)) > 0.12 * yard[:, 0, 0]  # below the horizon
+    size = np.maximum(size, 1e-3)
+    across = (x - center) / size
+    depth = (1 / yard - 1 / size) * yard / (slope * slant)
+    dx, dy = across[..., 1] - across[..., 0], depth[..., 1] - depth[..., 0]
+    angle = np.arctan2(dy, dx)
+    # The direction most of the lines share. A sideline runs the other way.
+    apart = np.abs(np.sin(angle[:, :, None] - angle[:, None]))
+    votes = (np.exp(-0.5 * (apart / 0.04) ** 2) * weight[None, None]).sum(2)
+    main = np.take_along_axis(angle, votes.argmax(1)[:, None], 1)
+    same = np.exp(-0.5 * (np.sin(angle - main) / 0.06) ** 2) * weight
+    turn = np.angle((same * np.exp(2j * angle)).sum(1)) / 2 + np.pi / 2
+    down = across * np.cos(turn)[:, None, None] + depth * np.sin(turn)[:, None, None]
+    place = down / APART
+    each = same / (same.sum(1, keepdims=True) + 1e-9)
+    phase = np.angle((each[..., None] * np.exp(2j * np.pi * place)).sum((1, 2))) / (2 * np.pi)
+    place = place - phase[:, None, None]
+    # Both ends of a line belong on the same yard.
+    tooth = np.round(place.mean(2))
+    off = np.abs(place - tooth[..., None]).max(2) * APART
+    right = np.exp(-0.5 * (off / SHARP) ** 2)
+    fit = (right * weight).sum(1)
+    for k in np.nonzero(good)[0]:  # every yard line in between is painted too
+        seen = np.unique(tooth[k][right[k] > 0.3])
+        fit[k] *= min(len(seen), 5) / 5 * len(seen) / (np.ptp(seen) + 1) if len(seen) > 1 else 0
+    # A sideline must come out square to the yard lines.
+    square = np.exp(-0.5 * (np.cos(angle - main) / 0.06) ** 2)
+    return np.where(good, fit + 0.7 * (square * weight).sum(1), 0.0), turn
+
+
+def find_camera(
+    lines: np.ndarray,
+    dashes: np.ndarray,
+    yard: float,
+    slope: float,
+    middle: float,
+    center: float,
+    last: Optional[tuple[float, float, float]] = None,
+) -> Optional[tuple[float, float, float, float]]:
+    """(yard, slope, slant, turn), or None when the lines don't settle it. yard and slope are
+    the guess from the players' size, and middle the height in the picture it is for. last is
+    the (yard, slope, slant) found a moment ago, which fewer lines are enough to confirm."""
+    if len(lines) < 3:
+        return None
+    weight = np.minimum(np.linalg.norm(lines[:, 1] - lines[:, 0], axis=1), 0.3 * 2 * center)
+    weight = weight / weight.sum()
+
+    def score(cameras: np.ndarray, rows: bool = True) -> tuple[np.ndarray, np.ndarray]:
+        size, steep, slant = cameras.T
+        fit, turn = _fit(
+            lines, weight, yard * np.exp(size), np.exp(steep), np.exp(slant), middle, center
+        )
+        # From the sideline, yard lines say nothing about how far apart players are across the
+        # field. That comes down to how far away the camera is.
+        away = -(steep + slant) - np.log(CAMERA)
+        doubt = (size / 0.15) ** 2 + (steep - np.log(slope)) ** 2 + (away / 0.35) ** 2
+        fit -= 0.03 * doubt
+        if rows and len(dashes) >= 8:
+            shape = yard * np.exp(size), np.exp(steep), np.exp(slant), turn
+            fit += 0.5 * _rows(dashes, *shape, middle, center)
+        return fit, turn
+
+    tries = np.array(list(product(SIZES, np.log(SLOPES), np.log(SLANTS))))
+    first = np.concatenate([score(part, False)[0] for part in np.array_split(tries, 8)])
+    tries = tries[first.argsort()[::-1][:120]]
+    starts = list(tries[score(tries)[0].argsort()[::-1][: 6 if last is None else 2]])
+    if last is not None:
+        known = np.log([last[0] / yard, last[1], last[2]])
+        starts.append(known)
+    best = None
+    for start in starts:
+        found = minimize(
+            lambda c: -score(c[None])[0][0],
+            start,
+            method="Nelder-Mead",
+            options=dict(
+                initial_simplex=start + np.vstack([np.zeros(3), np.diag([0.05, 0.12, 0.08])]),
+                maxfev=150,
+                xatol=1e-3,
+                fatol=1e-4,
+            ),
+        )
+        if best is None or found.fun < best.fun:
+            best = found
+    if score(best.x[None], False)[0][0] < ENOUGH:
+        if last is None or score(known[None], False)[0][0] < 0.5 * ENOUGH:
+            return None
+        best.x = known
+    size, steep, slant = best.x
+    return yard * np.exp(size), np.exp(steep), np.exp(slant), float(score(best.x[None])[1][0])

@@ -16,6 +16,7 @@ STRIDE = (
     4.0  # how much farther to look for someone when frames come slowly, in player heights a second
 )
 LOST_AFTER = 0.8  # seconds without a detection
+MOST_OFFICIALS = 6  # in one picture
 
 
 @dataclass
@@ -28,7 +29,9 @@ class Track:
     trail: deque = field(default_factory=lambda: deque(maxlen=60))  # (time, x, y) at the feet
     velocity: np.ndarray = field(default_factory=lambda: np.zeros(2))  # pixels a second
     hits: int = 1
-    color: Optional[np.ndarray] = None  # average jersey color
+    color: Optional[np.ndarray] = None  # what the uniform looks like, from uniform()
+    stripes: float = 0.0  # 0 to 1, how often they looked like an official lately
+    official: bool = False
     group: int = -1  # 0 or 1, the two jersey colors
     side: Optional[str] = None  # offense or defense, once read
     jersey: Optional[int] = None
@@ -75,8 +78,123 @@ def grass_share(frame: np.ndarray, points: np.ndarray) -> float:
     inside = (x >= 0) & (x < width) & (y >= 0) & (y < height)
     if not inside.any():
         return 0.0
-    blue, green, red = frame[y[inside], x[inside]].astype(int).T
-    return float(((green > blue + 12) & (green > red + 8)).mean())
+    return float(is_grass(frame[y[inside], x[inside]]).mean())
+
+
+def is_grass(pixels: np.ndarray) -> np.ndarray:
+    blue, green, red = np.moveaxis(pixels.astype(int), -1, 0)
+    return (green > blue + 12) & (green > red + 8)
+
+
+def uniform(pixels: np.ndarray) -> np.ndarray:
+    """A few numbers that are close for two players of the same team. Shares of plain colors
+    hold up when a player is small or in shadow, where the average color turns gray."""
+    blue, green, red = pixels.astype(float).T
+    top = pixels.max(1) + 20.0
+    warm, rosy = (red - blue) / top, (red - green) / top
+    plain = [
+        warm < -0.2,  # blue
+        rosy > 0.25,  # red
+        (warm > 0.25) & (rosy <= 0.25),  # yellow
+        pixels.min(1) > 150,  # white
+        pixels.max(1) < 75,  # black
+    ]
+    light = (blue + green + red) / 3
+    tint = [0.24 * light, 0.6 * (blue - green), 0.6 * (red - green)]
+    return np.r_[[120.0 * p.mean() for p in plain], [t.mean() for t in tint]]
+
+
+def looks_official(shirt: np.ndarray, legs: np.ndarray) -> bool:
+    """Black and white above, black below."""
+    above, below = np.median(shirt, 0), np.median(legs, 0)
+    return bool(
+        np.median(np.ptp(shirt.astype(int), axis=1)) < 45
+        and (shirt.mean(1) > 150).mean() > 0.12
+        and np.ptp(below) < 25
+        and below.mean() < min(80, 0.55 * above.mean())
+    )
+
+
+class FieldEdge:
+    """Where the field ends: the outline of the grass, and a wide white sideline if one shows.
+
+    Finding it takes a while, so it is found a few times a second and moved along with the
+    camera in between."""
+
+    EVERY = 0.8  # seconds
+
+    def __init__(self):
+        self._found_at: Optional[float] = None
+        self._outline: Optional[np.ndarray] = None
+        self._sideline: Optional[np.ndarray] = None  # the two ends, in pixels
+
+    def inside(self, frame, boxes: np.ndarray, pan: np.ndarray, now: float) -> np.ndarray:
+        """Which boxes have their feet on the field. All of them when it can't be made out.
+        pan is the total camera movement."""
+        import cv2
+
+        keep = np.ones(len(boxes), bool)
+        if len(boxes) < 8:
+            return keep
+        if self._found_at is None or not 0 <= now - self._found_at < self.EVERY:
+            self._found_at = now
+            self._find(frame, boxes, pan)
+        feet = np.c_[(boxes[:, 0] + boxes[:, 2]) / 2, boxes[:, 3]] - pan
+        tall = float(np.median(boxes[:, 3] - boxes[:, 1]))
+        if self._outline is not None:
+            keep = np.array(
+                [cv2.pointPolygonTest(self._outline, tuple(map(float, f)), True) for f in feet]
+            )
+            keep = keep > -0.15 * tall
+        if self._sideline is not None:
+            keep &= self._beyond(self._sideline, feet) < 0.1 * tall
+        return keep
+
+    @staticmethod
+    def _beyond(line: np.ndarray, points: np.ndarray) -> np.ndarray:
+        """How far to the left of the line each point is, walking from its first end."""
+        along = (line[1] - line[0]) / np.linalg.norm(line[1] - line[0])
+        return (points - line[0]) @ np.array([along[1], -along[0]])
+
+    def _find(self, frame: np.ndarray, boxes: np.ndarray, pan: np.ndarray) -> None:
+        import cv2
+
+        self._outline = self._sideline = None
+        scale = min(1.0, 960 / frame.shape[1])
+        small = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        boxes = boxes[:, :4] * scale
+        feet = np.c_[(boxes[:, 0] + boxes[:, 2]) / 2, boxes[:, 3]]
+        tall = float(np.median(boxes[:, 3] - boxes[:, 1]))
+        grass = is_grass(small).astype(np.uint8)
+        whole = cv2.morphologyEx(grass, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        # joins the grass on both sides of a yard line
+        whole = cv2.morphologyEx(whole, cv2.MORPH_CLOSE, np.ones((17, 17), np.uint8))
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(whole)
+        if len(stats) < 2 or stats[1:, 4].max() < 0.2 * labels.size:
+            return
+        field_ = (labels == 1 + stats[1:, 4].argmax()).astype(np.uint8)
+        edges, _ = cv2.findContours(field_, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        outline = cv2.convexHull(np.concatenate(edges)).reshape(-1, 2)
+        self._outline = (outline / scale - pan).astype(np.float32)
+        wide = max(3, round(0.07 * tall))  # yard lines are thinner than this
+        near = cv2.boxFilter(grass.astype(np.float32), -1, (8 * wide, 8 * wide)) > 0.25
+        white = (small.min(2) > 140) & (np.ptp(small.astype(int), axis=2) < 45) & near
+        for x1, y1, x2, y2 in boxes.astype(int):
+            white[max(0, y1) : max(0, y2), max(0, x1) : max(0, x2)] = False
+        white = cv2.morphologyEx(white.astype(np.uint8), cv2.MORPH_OPEN, np.ones((wide, wide)))
+        lines = cv2.HoughLinesP(white, 1, np.pi / 360, 60, minLineLength=240, maxLineGap=60)
+        y, x = np.nonzero(field_[::8, ::8])
+        ground, longest = np.c_[x, y] * 8.0, 0.0
+        for line in [] if lines is None else lines.reshape(-1, 2, 2).astype(float)[:200]:
+            length = float(np.linalg.norm(line[1] - line[0]))
+            along = np.linspace(line[0], line[1], 60)
+            painted = white[tuple(along.round().astype(int).T[::-1])].mean()
+            if (self._beyond(line, ground) > 0).mean() > 0.5:
+                line = line[::-1]  # the field is on the right
+            few = (self._beyond(line, ground) > 2 * wide).mean() < 0.2
+            outside = (self._beyond(line, feet) > 0.1 * tall).mean()
+            if length * painted > longest and painted > 0.3 and few and outside < 0.6:
+                longest, self._sideline = length * painted, line / scale - pan
 
 
 def on_field(frame: np.ndarray, boxes: np.ndarray) -> np.ndarray:
@@ -131,22 +249,26 @@ class PlayerTracker:
         self._time: Optional[float] = None
         self._next_id = 1
         self._teams: Optional[np.ndarray] = None  # the two jersey colors
+        self._edge = FieldEdge()
         self.scene_cut = False
 
     def reset(self) -> None:
         self.tracks, self._gray, self._time = [], None, None
-        self.pan = np.zeros(2)
+        self.pan, self._edge = np.zeros(2), FieldEdge()
 
     def update(self, frame: np.ndarray, detections: np.ndarray, now: float) -> list[Track]:
         """frame is BGR, detections are x1, y1, x2, y2, score. Returns the live tracks."""
         shift = self._camera(frame)
+        self.pan += shift
+        if self.scene_cut:
+            self._edge = FieldEdge()
         detections = detections[on_field(frame, detections)]
+        detections = detections[self._edge.inside(frame, detections, self.pan, now)]
         elapsed = now - self._time if self._time is not None else 0.0
         self._time = now
         if self.scene_cut:
             self.tracks = []
             self.pan_speed = np.zeros(2)
-        self.pan += shift
         if elapsed > 0:
             self.pan_speed = 0.5 * self.pan_speed + 0.5 * shift / elapsed
         for t in self.tracks:
@@ -160,13 +282,18 @@ class PlayerTracker:
             self._place(track, now)
             self.tracks.append(track)
         self.tracks = [t for t in self.tracks if now - t.seen_at < LOST_AFTER]
+        self._uniforms(frame)
         live = self.live()
-        self._jersey_colors(frame, live)
+        self._teams_apart(live)
         self._forecast(live, now)
         return live
 
     def live(self) -> list[Track]:
-        return [t for t in self.tracks if t.hits >= 3]
+        """The players. Officials are followed too, but left out here."""
+        seen = [t for t in self.tracks if t.hits >= 3]
+        players = [t for t in seen if not t.official]
+        # More than that is a team in white shirts and black pants.
+        return players if len(seen) - len(players) <= MOST_OFFICIALS else seen
 
     def _camera(self, frame: np.ndarray) -> np.ndarray:
         step = max(1, frame.shape[1] // 320)
@@ -217,32 +344,55 @@ class PlayerTracker:
     def _place(self, track: Track, now: float) -> None:
         track.trail.append((now, *(track.feet - self.pan)))
         recent = np.array([p for p in track.trail if now - p[0] <= 0.5])
+        if len(recent) < 3:  # a slow computer
+            recent = np.array(track.trail)[-3:]
         if len(recent) >= 3:
             times = recent[:, 0] - recent[:, 0].mean()
             track.velocity = times @ recent[:, 1:] / max((times**2).sum(), 1e-6)
 
-    def _jersey_colors(self, frame: np.ndarray, live: list[Track]) -> None:
-        for t in live:
-            x1, y1, x2, y2 = t.box
-            w, h = x2 - x1, y2 - y1
-            top, bottom = int(y1 + 0.2 * h), int(y1 + 0.48 * h)
-            left, right = int(x1 + 0.3 * w), int(x1 + 0.7 * w)
-            patch = frame[max(top, 0) : bottom, max(left, 0) : right]
-            if patch.size:
-                pixels = patch.reshape(-1, 3).astype(int)
-                blue, green, red = pixels.T
-                cloth = pixels[~((green > blue + 12) & (green > red + 8))]  # not grass
-                if len(cloth) > 0.2 * len(pixels):
-                    pixels = cloth
-                color = np.median(pixels, axis=0)
-                t.color = color if t.color is None else 0.9 * t.color + 0.1 * color
+    def _uniforms(self, frame: np.ndarray) -> None:
+        for t in self.tracks:
+            if t.hits > 8 and t.hits % 3:  # well known by now, so look less often
+                continue
+            upper = self._cloth(frame, t, 0.0, 0.48)
+            shirt, legs = self._cloth(frame, t, 0.2, 0.48), self._cloth(frame, t, 0.55, 0.8)
+            if upper is None or legs is None or shirt is None:
+                continue
+            color = np.r_[uniform(upper), 0.4 * uniform(legs)]
+            t.color = color if t.color is None else 0.9 * t.color + 0.1 * color
+            t.stripes += max(0.15, 1 / t.hits) * (looks_official(shirt, legs) - t.stripes)
+            t.official = t.stripes > (0.15 if t.official else 0.5)
+
+    def _cloth(self, frame, track: Track, top: float, bottom: float) -> Optional[np.ndarray]:
+        """Pixels from the middle of a player, between two heights from 0 at the top of the
+        box to 1 at the feet. Leaves out grass and whoever stands in front of them."""
+        x1, y1, x2, y2 = track.box
+        w, h = x2 - x1, y2 - y1
+        left, high = max(int(x1 + 0.3 * w), 0), max(int(y1 + top * h), 0)
+        patch = frame[high : max(int(y1 + bottom * h), 0), left : max(int(x1 + 0.7 * w), 0)]
+        if patch.size < 30:
+            return None
+        clear = np.ones(patch.shape[:2], bool)
+        for other in self.tracks:
+            a1, b1, a2, b2 = other.box
+            if other is not track and b2 > y2 + 2 and a1 < x2 and a2 > x1 and b1 < y2:
+                edge = 0.15 * (a2 - a1)  # the corners of a box are mostly grass
+                rows = slice(max(int(b1) - high, 0), max(int(b2) - high, 0))
+                clear[rows, max(int(a1 + edge) - left, 0) : max(int(a2 - edge) - left, 0)] = False
+        if clear.mean() < 0.25:
+            if track.color is not None:
+                return None  # go by how they looked before
+            clear[:] = True
+        seen = patch[clear]
+        cloth = seen[~is_grass(seen)]
+        return cloth if len(cloth) > max(10, 0.15 * len(seen)) else seen
+
+    def _teams_apart(self, live: list[Track]) -> None:
         known = [t for t in live if t.color is not None]
         if len(known) < 8:
             return
-        # White numbers wash a jersey out, so judge mostly by tint and less by brightness.
-        blue, green, red = np.array([t.color for t in known]).T
-        light = (blue + green + red) / 3
-        colors = np.c_[0.6 * light, 1.5 * (blue - green), 1.5 * (red - green)]
+        colors = np.array([t.color for t in known])
+        light = colors[:, 5]
         # Two-color clustering from a few starting pairs. A couple of odd ones out, such as an
         # official, must not end up as a team of their own.
         spread = np.linalg.norm(colors[:, None] - colors[None], axis=2)

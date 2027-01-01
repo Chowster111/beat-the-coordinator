@@ -43,7 +43,8 @@ Some streaming apps show a black picture to screen capture. The app tells you wh
 
 - Before the snap, each receiver and running back gets the likeliest of 13 routes, such as a slant, an out or a post. The line is drawn in that route's shape, with its name and chance at the tip. A thin line shows the second likeliest.
 - The pick depends on where the player lines up, the down and distance, the coverage and the routes that player usually runs. During the play it is compared with how the player really moves, so the name, the chance and the line change.
-- Yards are measured from the field's own yard lines when they can be seen.
+- Yards are measured from the field's own paint: yard lines, hash marks and the sideline. Routes are drawn only when that works, which takes a high, wide view such as the main broadcast camera. From low or close cameras you get boxes only.
+- Officials and people on the sideline are left out.
 - A label in the corner says man or zone, with the likeliest type. It uses the situation, how close defenders stand to the receivers, how deep the safeties are and, after the snap, how closely defenders stay with the receiver they lined up on. It says "not sure" unless man reaches 60% or zone 80%.
 - Before the snap, shaded patches show zones and dotted lines show who guards whom.
 - When the play starts, every line, zone and arrow goes away. The boxes, names and the man or zone label stay.
@@ -84,7 +85,9 @@ It sends one still frame before a snap and five after the play. The panel shows 
 | Route name from video, at the throw | 16 of 30 receivers | Eight real plays acted out by the app's 3D players |
 | Man or zone from how defenders stand and move, 2 seconds after the snap | Says man on 51% of passes, right 94%. Says zone on 23%, right 87%. Not sure on the rest | 65 passes of the 2017 game, each scored by a reader that had not seen it. Charted by Claude from the players' paths, since nobody publishes labels |
 | The same at the snap | Says man on 37%, right 92%. Says zone on 23%, right 80% | The same passes |
-| Man or zone from video | 9 right, 1 wrong, 6 not sure | Eight real plays acted out by the app's 3D players, each read at two frame rates |
+| Man or zone from video | 6 right, 0 wrong, 6 not sure | Six real plays acted out by the app's 3D players, each read at two frame rates |
+| Real footage, high and wide view | Right offense in 3 of 3 clips, right quarterback and receivers in 2 of 2 that start early enough | College plays filmed from the stands. The app was adjusted on these same clips |
+| Real footage, low or close view | No routes drawn in 8 of 8 clips | Clips the app was not adjusted on |
 | Route lines before the snap | average miss 5.4 yards after 2 seconds, 7.2 for a straight line | The same 2017 game |
 | Man or zone, before the snap | 71% right, 70% for always saying zone | 11,323 passes from 2025 the model had not seen |
 | Exact coverage, before the snap | 34% right, 31% for always saying the commonest. In the top two 60% | The same passes |
@@ -100,7 +103,8 @@ The shipped models were then refit on all seasons, 2026 included.
 
 ## What is not proven
 
-- It has not been used during a live game, on real broadcast video or on real broadcast sound.
+- It has not been used during a live game, on a real NFL broadcast or on real broadcast sound. On real footage it has seen only short college clips filmed from the stands.
+- On those clips the highlighted target during a pass was usually wrong, and the throw was not noticed.
 - Reading with Claude was tested with a stand-in for the API.
 - A route can't be known before the snap. The line shows the likeliest one, which is right about 1 time in 4. A thin line shows the second when it is nearly as likely.
 - Route shapes were written by hand and checked on one 2017 game, the only full tracking data that is public.
@@ -112,7 +116,8 @@ The shipped models were then refit on all seasons, 2026 included.
 - Jersey numbers were readable only from behind.
 - The overlay ran on a virtual Linux screen, not yet on Windows or macOS.
 - Players bunched at the line often share a box or get none.
-- Without visible yard lines, speeds and paths are estimated from how tall players look on screen.
+- Without visible yard lines, no routes are drawn, and speeds are estimated from how tall players look on screen.
+- A team in white shirts and black pants could be taken for officials when only a few of them are in view.
 - Names cover current NFL rosters, from week 17 of 2026. Other football gets boxes and paths only.
 - Defender ratings barely predict later results, so matchup edges are small and don't affect the optimal call.
 - The optimal call leans on play-action for about half of snaps. Defenses would adjust to that.

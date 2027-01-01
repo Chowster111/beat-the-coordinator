@@ -128,7 +128,7 @@ def find_roles(offense: np.ndarray, groups: Optional[list[Optional[str]]] = None
     groups can hold known positions, such as "qb" or "rec", from jersey numbers."""
     groups = groups or [None] * len(offense)
     front = np.median(offense[:, 0]) + 0.5  # most of the offense is on or near the line
-    near = [i for i in range(len(offense)) if -0.6 < front - offense[i, 0] < 2.2 and not groups[i]]
+    near = [i for i in range(len(offense)) if -2.5 < front - offense[i, 0] < 2.2 and not groups[i]]
     near += [i for i, g in enumerate(groups) if g == "ol"]
     # The line is the five players packed closest together.
     order = sorted(near, key=lambda i: offense[i, 1])
@@ -139,6 +139,7 @@ def find_roles(offense: np.ndarray, groups: Optional[list[Optional[str]]] = None
             (abs(offense[a, 1] - offense[b, 1]), a if offense[a, 0] < offense[b, 0] else b)
             for a, b in zip(order, order[1:])
             if abs(offense[a, 1] - offense[b, 1]) < 0.7
+            and abs(offense[a, 0] - offense[b, 0]) > 0.4  # or it is two boxes on one player
             and abs(offense[a, 1] - np.median(offense[order, 1])) < 1.7
         ]
         passer = min(stacked)[1] if stacked else None
@@ -149,7 +150,7 @@ def find_roles(offense: np.ndarray, groups: Optional[list[Optional[str]]] = None
         for some in combinations(order, size):
             spots = offense[list(some)]
             gaps = np.diff(spots[:, 1])
-            if gaps.min() < 0.7 or gaps.max() > 4 or np.ptp(spots[:, 1]) > 7.8:
+            if gaps.min() < 0.7 or gaps.max() > 4 or np.ptp(spots[:, 1]) > 9:
                 continue
             usual = LINE_WIDTH if size > 3 else LINE_WIDTH / 2  # one hidden lineman is fine
             messy = abs(np.ptp(spots[:, 1]) - usual) + 3 * np.ptp(spots[:, 0])
@@ -172,6 +173,13 @@ def find_roles(offense: np.ndarray, groups: Optional[list[Optional[str]]] = None
         # Linemen often blend together on video, so go by who stands behind them.
         center = behind
         line = [i for i in near if abs(offense[i, 1] - center) < 4.5 and not groups[i]]
+    if len(line) >= 3:  # whoever is in between them is one too, or is a second box on one
+        left, right = offense[line, 1].min(), offense[line, 1].max()
+        line += [
+            i
+            for i in near
+            if i not in line and i != passer and not groups[i] and left < offense[i, 1] < right
+        ]
     ball = np.array([np.median(offense[line, 0]) + 0.4 if line else front, center])
     rest = [i for i in range(len(offense)) if i not in line and groups[i] != "ol" and i != passer]
     if passer is None:

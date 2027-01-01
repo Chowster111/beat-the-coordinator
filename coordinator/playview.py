@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import copy
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable, Optional
@@ -13,11 +14,11 @@ from .coverage import AHEADS, CoverageReader, CoverageShown
 from .models import Coverage, Player, Situation
 from .motion import PAST, MotionModel
 from .route_calls import RouteCaller, lined_up
-from .routes import LINE_WIDTH, STEP, Learned, Roles
+from .routes import STEP, Learned, Roles
 from .steady import WOBBLE, Held, HeldWord, SmoothSpot, SteadyLine
 from .track import PLAYER_YARDS, PlayerTracker, Track
 
-SIDELINE, END_ZONE = 55.0, 40.0  # yards from the usual cameras to the play
+LOWEST = 10.0  # yards up: routes can't be drawn for a camera lower than this
 FALL = 9.5  # yards a second, each second, as seen from a raised camera
 SWITCH = 1.25  # how much likelier another receiver must be before the highlight moves
 STAY = 0.5  # seconds a route name or the highlight stays put before the throw
@@ -94,8 +95,8 @@ class Camera:
 class Ground:
     """Converts between the picture (camera movement removed) and yards on the field.
 
-    Players look smaller farther away, which gives the scale at every height in the picture.
-    The spacing of the offensive line, or the depth of the defense, gives the slant.
+    Players look smaller farther away, which gives a first guess at the scale at every height
+    in the picture. The paint on the field gives the rest, in measure.
     """
 
     def __init__(self, feet: np.ndarray, heights: np.ndarray):
@@ -113,9 +114,10 @@ class Ground:
         flat = heights / PLAYER_YARDS - self._slope * (y - self._middle)
         self._yard = float(np.percentile(flat, 60))
         self._center = float(np.median(feet[:, 0]))
-        self._slant = 0.4  # a yard of depth against a yard across, set in line_up
+        self._slant = 0.4  # a yard of depth against a yard across
         self._turn = np.eye(2)
         self._origin = np.zeros(2)
+        self._downfield: Optional[np.ndarray] = None  # across the yard lines, once measured
 
     def yard(self, y) -> np.ndarray:
         """Pixels per yard across the picture, at a height in it."""
@@ -138,64 +140,34 @@ class Ground:
         y = self._middle + (scale - self._yard) / self._slope
         return np.c_[self._center + across * scale, y]
 
-    def camera(self) -> tuple:
-        """The numbers that describe the camera, for adjust."""
-        return self._yard, self._slope, self._slant, self._turn
-
-    def adjust(self, camera: tuple, change: np.ndarray, ball: np.ndarray) -> None:
-        """Change a camera's size, slope, slant and tilt, keeping the ball where it is."""
-        size, slope, slant = np.exp(np.clip(change[:3], -1.4, 1.4))
-        cos, sin = np.cos(change[3]), np.sin(change[3])
-        self._yard, self._slope = camera[0] * size, camera[1] * slope
-        self._slant = camera[2] * slant
-        self._turn = np.array([[cos, sin], [-sin, cos]]) @ camera[3]
-        self._origin = self._flat(ball)[0]
+    def measure(
+        self, marks: tuple[np.ndarray, np.ndarray], width: int, last: Optional[Ground] = None
+    ) -> bool:
+        """Take the camera from the marks that find_marks found instead. False when they don't
+        settle it. last is how the field looked a moment ago."""
+        known = None
+        if last is not None and last._downfield is not None:
+            size = float(last.yard(self._middle))  # the same camera, seen from this height
+            known = size, last._slope, last._slant * size / last._yard
+        found = field_lines.find_camera(
+            *marks, self._yard, self._slope, self._middle, width / 2, known
+        )
+        if found is None or found[1] > 1 / LOWEST:
+            return False
+        self._yard, self._slope, self._slant, turn = found
+        self._center = width / 2
+        self._downfield = np.array([np.cos(turn), np.sin(turn)])
+        return True
 
     def line_up(self, offense: np.ndarray, defense: np.ndarray, groups) -> Roles:
         """Point the field the way the offense is going. Both are feet in the picture."""
-        gap = np.median(defense, 0) - np.median(offense, 0)
-        both = np.concatenate([offense, defense])
-        # The teams are apart along the field and mixed across it, whichever way that runs.
-        self.sideways = sideways = bool(
-            np.abs(gap[0]) / np.ptp(both[:, 0]) > np.abs(gap[1]) / np.ptp(both[:, 1])
-        )
-        self._slant = float(
-            np.clip(1 / self._slope / (SIDELINE if sideways else END_ZONE), 0.15, 0.7)
-        )
-        roles = None
-        for _ in range(3):
-            self._origin, self._turn = np.zeros(2), np.eye(2)
-            a, d = self._flat(offense), self._flat(defense)
-            way = np.median(d, 0) - np.median(a, 0)
-            axis = 0 if sideways else 1
-            sign = 1.0 if way[axis] > 0 else -1.0
-            forward = np.array([sign, 0.0]) if sideways else np.array([0.0, sign])
-            forward = self._square_up(a, forward)
-            self._turn = np.array([forward, [-forward[1], forward[0]]])
-            roles = routes.find_roles(a @ self._turn.T, groups)
-            self._origin = roles.ball @ self._turn
-            if not sideways or len(roles.line) < 5:
-                break
-            spread = np.ptp(self._flat(offense[roles.line])[:, 1])
-            fix = float(np.clip(spread / LINE_WIDTH, 0.7, 1.4))
-            self._slant = float(np.clip(self._slant * fix, 0.15, 0.7))
-        a = self.to_field(offense)
-        return routes.find_roles(a, groups)
-
-    @staticmethod
-    def _square_up(spots: np.ndarray, forward: np.ndarray) -> np.ndarray:
-        """Tilt a little so the offense's front row is level."""
-        across = np.array([-forward[1], forward[0]])
-        depth, wide = spots @ forward, spots @ across
-        front = np.abs(depth - np.median(depth)) < 3.5
-        i, j = np.triu_indices(front.sum(), 1)
-        depth, wide = depth[front], wide[front]
-        apart = np.abs(wide[i] - wide[j]) > 6
-        if apart.sum() >= 5:
-            slopes = (depth[i] - depth[j])[apart] / (wide[i] - wide[j])[apart]
-            forward = forward - np.clip(np.median(slopes), -0.35, 0.35) * across
-            forward /= np.linalg.norm(forward)
-        return forward
+        self._origin, self._turn = np.zeros(2), np.eye(2)
+        a, d = self._flat(offense), self._flat(defense)
+        way = np.median(d @ self._downfield) - np.median(a @ self._downfield)
+        forward = self._downfield * (1.0 if way > 0 else -1.0)
+        self._turn = np.array([forward, [-forward[1], forward[0]]])
+        self._origin = routes.find_roles(a @ self._turn.T, groups).ball @ self._turn
+        return routes.find_roles(self.to_field(offense), groups)
 
 
 @dataclass
@@ -419,9 +391,13 @@ class PlayView:
         everyone = sides[0] + sides[1]
         feet = np.array([t.feet for t in everyone])
         heights = np.array([t.height for t in everyone])
+        marks = field_lines.find_marks(frame, np.array([t.box for t in tracks.values()]))
+        whole_field = Ground(feet, heights)
+        if not whole_field.measure(marks, frame.shape[1], self._ground):
+            return  # a close or low view, where routes would land in the wrong place
         best = None
         for color in (0, 1) if offense_color is None else (offense_color,):
-            ground = Ground(feet, heights)
+            ground = copy(whole_field)
             mine = self._drop_far(ground, sides[color])
             offense = np.array([t.feet for t in mine])
             defense = np.array([t.feet for t in sides[1 - color]])
@@ -443,8 +419,6 @@ class PlayView:
         if best is None:
             return
         _, self._ground, self._roles, self._order, self.color = best
-        paint = field_lines.find_paint(frame, np.array([t.box for t in everyone]))
-        field_lines.measure(self._ground, paint, feet)
         spots = np.array([tracks[i].feet for i in self._order])
         self._start = self._ground.to_field(spots)
         self._last = self._start.copy()
@@ -578,7 +552,13 @@ class PlayView:
         self._add_receivers(tracks)
         shown.paths = self._everyone_else(tracks, now, seconds, passing)
         self._quarterback_drop(tracks, seconds, passing, now, shown)
-        rows = [r for r in roles.runners if self._order[r] in tracks]
+        rows = [
+            r
+            for r in roles.runners
+            if (t := tracks.get(self._order[r])) is not None
+            and t.group != 1 - self.color  # a box can slide onto the defender next to them
+            and now - t.seen_at < 0.5
+        ]
         if not rows:
             return shown
 
@@ -588,7 +568,7 @@ class PlayView:
         depths = {name: self.caller.depth(name, situation) for name in routes.CUTS_AT_CATCH}
         calls = []
         for r in rows:
-            player, back = players[self._order[r]], bool(self._start[r, 0] < -2)
+            player, back = players[self._order[r]], self._is_back(r)
             habits = None
             if player and player.routes and route_names:
                 habits = dict(zip(route_names, player.routes))
@@ -602,7 +582,7 @@ class PlayView:
         first = self.caller.together(calls, list(self._start[rows, 1])) if early else []
         for r, expected, name in zip(rows, calls, first or [None] * len(rows)):
             i, across = self._order[r], self._start[r, 1]
-            place = lined_up(across, bool(self._start[r, 0] < -2))
+            place = lined_up(across, self._is_back(r))
             if name is None and now - self._named_at.get(i, -1.0) < STAY:
                 name = self._names.get(i)  # shown long enough to read before it changes
             missed = round(self._late.get(r, 0.0) / STEP)
@@ -656,7 +636,7 @@ class PlayView:
             path = self._start[r] + guess.path
             if (seconds or 0) > 1.5 and spot[0] < 1 and np.hypot(*self._speed(i)) < 2:
                 name = routes.BLOCK  # still standing behind the line
-            running = i == self._chosen and passing < 0.5 and self._start[r, 0] < -2
+            running = i == self._chosen and passing < 0.5 and self._is_back(r)
             points = None if running else self._steady(i, path, now, ROUTE_BLUR)
             other = None
             if guess.other is not None and not running:
@@ -851,12 +831,15 @@ class PlayView:
         """Field yards to pixels in the current frame."""
         return self._camera.current(self._ground.to_picture(spots))
 
+    def _is_back(self, r: int) -> bool:
+        """Behind the line, and not a receiver who lined up a step back out wide."""
+        return bool(self._start[r, 0] < -2 and abs(self._start[r, 1]) < 6)
+
     def _choose(self, rows, passing, seconds) -> None:
         """The likely target, or the likely runner when it looks like a run."""
         score = self._target.copy()
         if passing < 0.5:
-            depth = self._start[:, 0]
-            backs = [r for r in rows if depth[r] < -2]
+            backs = [r for r in rows if self._is_back(r)]
             if backs:
                 score = np.zeros(len(score))
                 score[max(backs, key=lambda r: self._target[r])] = 1

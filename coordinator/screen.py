@@ -129,7 +129,8 @@ class PlayClock:
                 self.phase = "set"
                 return "set"
         elif self.phase == "set":
-            if self._held(moving > 0.4, now, 0.15):
+            # Speeds are averaged over half a second, so don't wait for anyone's full speed.
+            if self._held(float((speeds > 1.2).mean()) > 0.33, now, 0.1):
                 self.phase, self._snapped = "live", now
                 return "snap"
         elif self._held(moving < 0.2, now, 1.0) or now - self._snapped > 14:
