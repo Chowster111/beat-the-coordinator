@@ -90,7 +90,7 @@ It sends one still frame before a snap and five after the play. The panel shows 
 | Man or zone from video | 6 right, 0 wrong, 6 not sure | Six real plays acted out by the app's 3D players, each read at two frame rates |
 | Real footage, high and wide view | Right offense in 3 of 3 clips, right quarterback and receivers in 2 of 2 that start early enough | College plays filmed from the stands. The app was adjusted on these same clips |
 | Real footage, low or close view | No routes drawn in 8 of 8 clips | Clips the app was not adjusted on |
-| Route lines before the snap | average miss 5.4 yards after 2 seconds, 7.2 for a straight line | The same 2017 game |
+| Route lines before the snap | average miss 5.2 yards after 2 seconds, 7.3 for a straight line | The same 2017 game |
 | Man or zone, before the snap | 71% right, 70% for always saying zone | 11,323 passes from 2025 the model had not seen |
 | Exact coverage, before the snap | 34% right, 31% for always saying the commonest. In the top two 60% | The same passes |
 | Who guards whom | 53% right at the snap, 62% after 2 seconds, judged by the nearest defender at the throw | 79 passes from the 2017 game |
