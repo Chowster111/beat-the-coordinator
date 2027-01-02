@@ -205,7 +205,6 @@ class Learned:
         self.book = RouteBook()
         self.pass_times: list[float] = saved["pass_times"]
         self.pass_weights = np.array(saved["pass_weights"])  # (times, features + 1)
-        self.open_weight: float = saved["open_weight"]
 
 
 @dataclass
@@ -325,21 +324,6 @@ def pass_chance(learned: Learned, before: float, seconds: float, features) -> fl
     before = min(0.97, max(0.03, before))
     odds = np.log(before / (1 - before)) + features @ weights[:-1] + weights[-1]
     return float(1 / (1 + np.exp(-odds)))
-
-
-def openness(player, velocity, defense, defense_velocity) -> float:
-    """Yards to the nearest defender in about the time a throw takes, if nobody turns."""
-    if not len(defense):
-        return 3.0
-    later = defense + defense_velocity * FLIGHT - player - velocity * FLIGHT
-    return float(min(6.0, np.linalg.norm(later, axis=1).min()))
-
-
-def target_chances(learned: Learned, gaps: np.ndarray, share: np.ndarray) -> np.ndarray:
-    """Chance each receiver is the target. share is how often each one is thrown to."""
-    score = learned.open_weight * gaps + np.log(np.maximum(share, 0.02))
-    score = np.exp(score - score.max())
-    return score / score.sum()
 
 
 def thrown_to(times, ball, spots, speeds, fall: float = 0.0) -> np.ndarray:

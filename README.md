@@ -50,7 +50,7 @@ Some streaming apps show a black picture to screen capture. The app tells you wh
 - A label in the corner says man or zone, with the likeliest type. It uses the situation, how close defenders stand to the receivers, how deep the safeties are and, after the snap, how closely defenders stay with the receiver they lined up on. It says "not sure" unless man reaches 60% or zone 80%.
 - Before the snap, shaded patches show zones and dotted lines show who guards whom.
 - When the play starts, every line, zone and arrow goes away. The boxes, names and the man or zone label stay.
-- Pink corner brackets mark the likeliest target. After the throw, they follow the ball's flight to the receiver it is heading for.
+- Pink marks the likeliest target. Once the play starts they glow, with a ring on the grass and how open and how deep they are. On a pass it weighs room, separation, depth and the yards needed, and on a run who is meeting the quarterback. After the throw, the highlight follows the ball's flight to the receiver it is heading for.
 
 If the arrows point the wrong way, press "Swap ball" in the panel. To draw all this onto a saved clip:
 
@@ -95,7 +95,8 @@ It sends one still frame before a snap and five after the play. The panel shows 
 | Man or zone, before the snap | 71% right, 70% for always saying zone | 11,323 passes from 2025 the model had not seen |
 | Exact coverage, before the snap | 34% right, 31% for always saying the commonest. In the top two 60% | The same passes |
 | Who guards whom | 53% right at the snap, 62% after 2 seconds, judged by the nearest defender at the throw | 79 passes from the 2017 game |
-| Likeliest target, before the throw | right about 1 time in 3, guessing gets 1 in 5 | 69 passes from the same game |
+| Likeliest target of a pass, before the throw | right 27% of the time from half a second to 3 seconds in, in the top two 54%. Openness and usual share alone: 26%. Guessing gets 1 in 5 | 70 passes from the same game |
+| Who has the ball on a run | 85% right one second in, 91% after 1.5. Always picking a back: 64%. All 3 runs by a receiver found | 47 runs from the same game |
 | Likeliest target, 0.4 seconds after the throw | 86% right | The same passes, with exact ball positions |
 | Free reader, score graphic | down and teams 12 of 12, every detail 8 of 12 | Stills drawn by the app |
 | Free reader, jersey numbers | 9 of 9 names shown were right | One film of the app's own 3D scene, from behind |
@@ -107,7 +108,7 @@ The shipped models were then refit on all seasons, 2026 included.
 ## What is not proven
 
 - It has not been used during a live game, on a real NFL broadcast or on real broadcast sound. On real footage it has seen only short college clips filmed from the stands.
-- On those clips the highlighted target during a pass was usually wrong, and the throw was not noticed.
+- On those clips the throw was not noticed. On one, the highlight stays on the open back and receivers. On the other it picks the back on a fake handoff, because the receivers leave the picture.
 - Reading with Claude was tested with a stand-in for the API.
 - A route can't be known before the snap. The line shows the likeliest one, which is right about 1 time in 4. Coordinators vary their calls on purpose, so their history adds less than you might expect.
 - The routes of 2026 come out after the season. Until then this season's are estimated from how deep and where each pass went, which names the right route about half the time.
@@ -149,6 +150,7 @@ Run from the repository root.
     python training/sim.py
     python training/guard.py
     python training/train_live.py    # models.pkl, teams.json and habits.json. --score tests on 2026 first
+    python training/train_targets.py    # target_needs.json, and a check of who gets the ball
     python training/replay_recent.py 401873156 2026_17_BAL_CIN    # recent.json, the game in replay.html
     python training/build_app.py     # lineups.json and pool.npz
     python training/train_motion.py  # motion.json
@@ -167,6 +169,7 @@ The season and the replay week are set in the scripts. `training/graphics/` buil
     python tests/test_routes.py
     python tests/test_field.py
     python tests/test_playbook.py
+    python tests/test_targets.py
     python tests/test_game.py        # these two need training/download.py first
     python tests/test_feed.py
 

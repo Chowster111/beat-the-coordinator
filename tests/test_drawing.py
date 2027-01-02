@@ -24,9 +24,10 @@ app = QApplication([])
 WIDTH, HEIGHT = 640, 360
 
 
-def picture(phase: str, lines: bool, words: str = "MAN 80%, likeliest Cover 1") -> np.ndarray:
+def picture(phase: str, lines: bool, words="MAN 80%, likeliest Cover 1", chosen=False):
     receiver = ShownPlayer(1, (0.2, 0.5, 0.25, 0.7), (0, 0), 0, "Tee Higgins", [], (0, 0))
     defender = ShownPlayer(2, (0.2, 0.2, 0.25, 0.4), (0, 0), 1, "", [], (0, 0))
+    receiver.target, receiver.chosen, receiver.why = 0.4, chosen, "4 yd open, 8 deep"
     shown = Shown(float("inf"), [receiver, defender], phase, coverage=words)
     if lines:
         receiver.route, receiver.route_name = [(0.22, 0.7), (0.3, 0.4), (0.6, 0.3)], "slant"
@@ -47,4 +48,7 @@ assert (picture("set", True) != picture("set", False)).any()
 for phase in ("live", "waiting"):
     assert (picture(phase, True) == picture(phase, False)).all(), phase
 assert (picture("live", True) != picture("live", True, "")).any()
-print("drawing: lines and zones before the snap only, and the coverage stays up")
+marked = (picture("live", True, chosen=True) != picture("live", True)).any(2)
+assert marked[252:280, 110:180].mean() > 0.3  # the ring on the grass, and how open they are
+assert (picture("live", True, chosen=True) == picture("live", False, chosen=True)).all()
+print("drawing: lines and zones before the snap only, then the target and the coverage")

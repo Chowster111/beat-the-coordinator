@@ -88,6 +88,7 @@ Each class has one job. Most runs have one object of each class. `Track` has one
 | `FreeWatcher` | `local.py` | A `Watcher` that reads names, score and results without Claude | read\_formation, apply\_score, name\_players |
 | `ScoreReader`, `JerseyReader`, `SideFinder` | `local.py` | Read the score graphic and numbers, and work out which team wears which color | read |
 | `PlayView` | `playview.py` | Follows one play from set to finish: roles, routes, target and throw | update |
+| `TargetPicker`, `Openness` | `targets.py` | Who the ball is going to after the snap: room, separation, depth and need on a pass. `runner_chances` does it for runs | chances, need |
 | `Camera`, `Ground`, `BallFinder` | `playview.py` | Turn screen positions into yards, and find the ball in flight | update |
 | `SmoothSpot` | `steady.py` | Steadies one player's position with an OpenCV Kalman filter | see, coast |
 | `SteadyLine` | `steady.py` | Eases a drawn line toward each new forecast | update |
@@ -140,7 +141,8 @@ Between detections, the overlay slides each box along at the player's current sp
 | `motion.json` | Weights for the movement forecasts | One 2017 game of NFL Big Data Bowl tracking |
 | `route_calls.json` | Weights for the route each receiver runs, and how often each coordinator, team and player used each route | 89,981 charted routes, 2021 to 2025, and estimates for 2026 |
 | `past_calls.json` | What all 32 current coordinators called, by personnel, formation, down and distance | nflverse plays since 2021, with a public table of who called them |
-| `play_reader.json` | Weights for run or pass and the target | The same 2017 game, 134 plays |
+| `play_reader.json` | Weights for run or pass | The same 2017 game, 134 plays |
+| `target_needs.json` | How much likelier a throw to each depth is, by down and yards needed | 110,023 passes in nflverse play-by-play |
 | `coverage.json` | Weights for the coverage by situation, for man or zone by how defenders stand and move, and for defender paths | 2025 charted passes, and the same 2017 game with our own chart |
 | `seasons.json` | Season and last game stats for 1,234 players | nflverse, through week 16 of 2026 |
 
@@ -156,7 +158,9 @@ The player detector (YOLOX), the speech model (Parakeet) and the jersey reader (
 | Failure rates | Incompletions, sacks and interceptions within about 2 points of real rates | 6,000 real 2026 plays |
 | Movement, 1 second ahead | Typical miss 1.3 yards, against 1.5 for a straight line | Held-out plays from the one 2017 game |
 | Run or pass from movement | 81% right 0.6 seconds after the snap, 89% at 1.2 | Held-out plays from the same game |
-| Likeliest target | About 1 in 3 before the throw, 86% 0.4 seconds after it | 69 passes from the same game |
+| Likeliest target of a pass, before the throw | right 27% of the time from half a second to 3 seconds in, in the top two 54%. Openness and usual share alone: 26%. Guessing gets 1 in 5 | 70 passes from the same game |
+| Who has the ball on a run | 85% right one second in, 91% after 1.5. Always picking a back: 64%. All 3 runs by a receiver found | 47 runs from the same game |
+| Target, 0.4 seconds after the throw | 86% right | 69 passes from the same game |
 | Route name before the snap, out of 13 | 26% right, in the top three 56%. Without coordinator, team, defense and personnel: 25.5% and 55.5%. Always saying the position's commonest: 21% and 51% | 17,324 charted routes from 2025 the model had not seen |
 | Route name from movement | 46% right 1 second after the snap, 67% at the throw, in the top two 84% | About 69 throws in the 2017 game, against the league's charting, with exact positions |
 | Route name from video, at the throw | 16 of 30 receivers | Eight real plays acted out by the app's 3D players |

@@ -29,7 +29,7 @@ START = """([view, index]) => {
   let i = 0;  // the first completed pass of 8 yards or more
   while (results[i + 3] != 0 || results[i] < 8) i += 4;
   window.requestAnimationFrame = () => 0;
-  const spot = { y: play.y, yd: play.yd, home: "DET", man: true, guard: {} };
+  const spot = { y: play.y, yd: play.yd, home: game.home || "DET", man: true, guard: {} };
   Field.setup(game.L, play.o, play.d, spot);
   Field.plain(true);
   Field.view(view);
@@ -57,8 +57,12 @@ def real_play(number: int, lined_up: list[dict]) -> list:
     from tracked_plays import plays
 
     p = next(p for p in plays if p["id"] == number)
-    span = range(p["snap"], min(len(p["off"]), p["throw"] + 30))
-    paths, roles = [None] * 22, p["roles"]
+    last = p["throw"] + 30 if p["throw"] else p["snap"] + 57
+    span = range(p["snap"], min(len(p["off"]), last))
+    paths, roles, got = [None] * 22, p["roles"], p["target"]
+    if not p["throw"]:  # a run: whoever is with the ball two and a half seconds in
+        k = span[25]
+        got = int(np.linalg.norm(p["off"][k] - p["ball"][k], axis=1).argmin())
     for side, people in ((1, p["off"]), (0, p["dfn"])):
         actors = [i for i, w in enumerate(lined_up) if w["o"] == side]
         spots = np.array([lined_up[i]["yards"] for i in actors])
@@ -73,10 +77,10 @@ def real_play(number: int, lined_up: list[dict]) -> list:
             paths[actors[a]] = [
                 [(k - p["snap"]) / 10, *(people[k, r] + [0, MIDDLE]).tolist()] for k in span
             ]
-            if side and r == p["target"]:
+            if side and r == got:
                 target = actors[a]
     ball = [[(k - p["snap"]) / 10, *(p["ball"][k] + [0, MIDDLE]).tolist()] for k in span]
-    flight = [(p[k] - p["snap"]) / 10 for k in ("throw", "arrives")]
+    flight = [(p[k] - p["snap"]) / 10 for k in ("throw", "arrives")] if p["throw"] else [99, 100]
     return [paths, ball, flight, target]
 
 

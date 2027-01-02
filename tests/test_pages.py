@@ -67,14 +67,13 @@ try:
                 page.wait_for_function("document.querySelectorAll('#opts button').length > 2")
                 page.click("#cams button[data-v=low]")
                 page.click("#go")
-                page.wait_for_function(
-                    "/incomplete|fumbled/.test(document.querySelector('#bad').innerText)"
-                )
+                # The live replay moves on by itself, so read the words the moment they are there.
+                bad = page.wait_for_function(
+                    "(document.querySelector('#bad').innerText.match(/.*(incomplete|fumbled).*/) || [])[0]"
+                ).json_value()
                 page.wait_for_timeout(1000)
                 page.locator("#fld").screenshot(path=f"data/page_{name}_{width}.png")
-                bad = page.inner_text("#bad")
                 wide = page.evaluate("document.documentElement.scrollWidth - innerWidth")
-                assert "incomplete" in bad or "fumbled" in bad, bad
                 assert wide <= 0 and not problems, (wide, problems)
                 page.close()
                 print(f"pages: {name} at {width} pixels works. {bad}")

@@ -47,6 +47,7 @@ class ShownPlayer:
     other_chance: float = 0.0
     target: Optional[float] = None  # chance of getting the ball
     chosen: bool = False
+    why: str = ""  # how open they are and how deep, once the play has started
 
 
 @dataclass
@@ -268,6 +269,9 @@ class Watcher:
             shown.route_chance = line.chance
             shown.depth = line.depth
             shown.target, shown.chosen = line.target, line.chosen
+            if line.room is not None:
+                place = "behind the line" if line.deep < 0 else f"{line.deep:.0f} deep"
+                shown.why = f"{line.room:.0f} yd open, {place}"
             if line.other is not None:
                 shown.other = [tuple(p / size) for p in line.other]
                 second = next((r for r in line.routes if r[0] != line.name), ("", 0.0))

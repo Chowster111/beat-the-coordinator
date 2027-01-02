@@ -53,57 +53,26 @@ for sec in times:
     )
     weights.append(fit_logistic(X[ok], y[ok], off[ok], 2.0))
 
-# ---- the target ------------------------------------------------------------
-cases, thrown = [], []
-for p, f in zip(plays, fold):
+# ---- the target, once the ball is in the air ---------------------------------
+# Before that, see coordinator/targets.py and training/train_targets.py.
+thrown = []
+for p in plays:
     r = p["roles"]
     if p["target"] is None or p["throw"] is None or p["target"] not in r.runners:
         continue
     who = r.runners.index(p["target"])
-
-    def moving(k):
-        now, before = p["off"][k, r.runners], p["off"][k - 3, r.runners]
-        return now, (now - before) / 0.3, p["dfn"][k], (p["dfn"][k] - p["dfn"][k - 3]) / 0.3
-
-    for back in (0, 5, 10):  # tenths of a second before the throw
-        if p["throw"] - back >= p["snap"] + 3:
-            now, speed, d, d_speed = moving(p["throw"] - back)
-            gaps = np.array([R.openness(a, v, d, d_speed) for a, v in zip(now, speed)])
-            cases.append((f, back, gaps, who))
     for after in (2, 4, 6):
         k = p["throw"] + after
-        now, speed, *_ = moving(k)
+        now, before = p["off"][k, r.runners], p["off"][k - 3, r.runners]
         seen = p["ball"][p["throw"] : k + 1]
-        fit = R.thrown_to(np.arange(len(seen)) / 10, seen, now, speed)
+        fit = R.thrown_to(np.arange(len(seen)) / 10, seen, now, (now - before) / 0.3)
         thrown.append((after / 10, fit.argmax() == who))
-
-
-def loss(weight, chosen):
-    return -sum(np.log(np.exp(weight * g)[k] / np.exp(weight * g).sum()) for _, _, g, k in chosen)
-
-
-def best_weight(chosen):
-    return min(np.arange(0, 1.5, 0.02), key=lambda w: loss(w, chosen))
-
-
-got = []
-for f in range(5):
-    weight = best_weight([c for c in cases if c[0] != f])
-    got += [
-        (b / 10, (weight * g).argmax() == k, k in g.argsort()[-2:], 1 / len(g))
-        for g_, b, g, k in cases
-        if g_ == f
-    ]
-got = pd.DataFrame(got, columns=["before_throw", "first", "top_two", "guessing"])
-print(got.groupby("before_throw").mean().round(2).to_string(), "\npasses:", len(thrown) // 3)
 print("target from the ball's line, seconds after the throw")
 print(pd.DataFrame(thrown, columns=["after", "right"]).groupby("after").mean().round(2).to_string())
 json.dump(
     dict(
         pass_times=times, pass_weights=np.round(weights, 4).tolist(),
-        open_weight=round(float(best_weight(cases)), 3),
     ),  # fmt: skip
     open("coordinator/data/play_reader.json", "w"),
     separators=(",", ":"),
 )
-print("open weight", best_weight(cases))

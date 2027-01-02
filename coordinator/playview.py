@@ -17,6 +17,7 @@ from .playbook import PastCalls, Playbook, likely_plays, spots as places
 from .route_calls import Look, RouteCaller, lined_up
 from .routes import STEP, Learned, Roles
 from .steady import WOBBLE, Held, HeldWord, SmoothSpot, SteadyLine
+from .targets import TargetPicker, how_open, runner_chances
 from .track import PLAYER_YARDS, PlayerTracker, Track
 
 LOWEST = 10.0  # yards up: routes can't be drawn for a camera lower than this
@@ -27,6 +28,9 @@ SWITCH = 1.25  # how much likelier another receiver must be before the highlight
 STAY = 0.5  # seconds a route name or the highlight stays put before the throw
 ZONE = 3.0, 4.5  # yards a zone defender is drawn covering, deep and across
 ROUTE_BLUR = 0.8  # steps of smoothing, little enough to keep a route's cut
+BACK_SHARE, OTHER_SHARE = 0.17, 0.21  # of the throws, for a player whose name isn't known
+SURE = 0.3  # seconds of flight before the ball says more than who is open
+HIDDEN = 0.3  # how much to trust a box that may be on the wrong player
 SETTLE = 0.35  # seconds for the chances to make most of a change
 
 
@@ -185,6 +189,8 @@ class RouteLine:
     routes: list[tuple[str, float]] = field(default_factory=list)  # best three, with chances
     other: Optional[np.ndarray] = None  # the second of them, while it is nearly as likely
     depth: Optional[int] = None  # yards downfield where the route cuts
+    room: Optional[float] = None  # yards to the nearest defender, for the target of a pass
+    deep: Optional[float] = None  # yards past the line, for the same
 
 
 @dataclass
@@ -321,7 +327,7 @@ class PlayView:
     def __init__(self, learned: Optional[Learned] = None):
         self.learned, self.motion = learned or Learned(), MotionModel()
         self.coverage, self.caller = CoverageReader(), RouteCaller()
-        self.playbook = Playbook()
+        self.playbook, self.picker = Playbook(), TargetPicker()
         self.shown = PlayShown()
         self._clear()
 
@@ -337,7 +343,10 @@ class PlayView:
         self._chosen: Optional[int] = None
         self._caught: Optional[int] = None
         self._thrown: Optional[float] = None
+        self._in_the_open = 0  # times the ball was seen clear of every player
+        self._doubts: set[int] = set()  # boxes too doubtful to highlight
         self._late: dict[int, float] = {}  # receivers first seen after the snap: row, seconds
+        self._guessed: set[int] = set()  # boxes taken to be a player who was hidden
         self._strangers: set[int] = set()  # already on screen at the snap, but in no role
         self._ball = BallFinder()
         self._camera = Camera()
@@ -507,6 +516,7 @@ class PlayView:
             for i, t in tracks.items()
             if i not in self._order and t.group in (self.color, -1) and i not in self._strangers
         ]
+        pairs = []
         for row, old in enumerate(self._order):
             path = self._paths.get(old)
             seen = old in tracks and now - tracks[old].seen_at < 0.2
@@ -514,11 +524,17 @@ class PlayView:
                 continue
             gone = now - path[-1][0]
             expected = path[-1][1] + self._speed(old) * min(gone, 0.8)
-            gaps = [np.linalg.norm(self._paths[i][-1][1] - expected) for i in new]
-            best = int(np.argmin(gaps))
-            if gaps[best] < 1.5 + 2.5 * gone:
-                i = new.pop(best)
+            for i in new:
+                gap = np.linalg.norm(self._paths[i][-1][1] - expected)
+                if gap < 1.5 + 2.5 * gone:
+                    pairs.append((gap, row, old, i))
+        # The closest pair first, or a receiver could take over a lineman's new box.
+        for _, row, old, i in sorted(pairs):
+            if self._order[row] == old and i in new:
+                new.remove(i)
+                path = self._paths[old]
                 self._order[row] = i
+                self._guessed.add(i)
                 if old in tracks:
                     before, after = tracks[old], tracks[i]
                     if before.name and not after.name:
@@ -558,7 +574,7 @@ class PlayView:
             features = self._pass_signs()
             passing = routes.pass_chance(self.learned, before, seconds, features)
             if self._thrown is not None:
-                passing = 1.0
+                passing = max(passing, self._sure_of_throw())
         gone = now - (self._read_at if self._read_at is not None else now)
         self._read_at = now
         said = self._passing.update(now, passing)
@@ -636,26 +652,38 @@ class PlayView:
         shares = np.array(
             [target_share(p) if (p := players[self._order[r]]) else 0.0 for r in rows]
         )
-        known = shares[shares > 0]
-        shares[shares <= 0] = known.mean() if len(known) else 1 / len(rows)
+        backs = np.array([self._is_back(r) for r in rows])
+        shares = np.where(shares > 0, shares, np.where(backs, BACK_SHARE, OTHER_SHARE))
         others = [i for i, t in tracks.items() if t.group == 1 - self.color and self._paths.get(i)]
         self._rivals = others
         self._read_coverage(rows, others, tracks, now, gone, passing, shown)
-        if self._thrown is not None:
-            chances = self._where_it_lands([self._order[r] for r in rows], tracks)
+        full, self._doubts = np.zeros(len(self._order)), set()
+        q = roles.quarterback
+        if passing >= 0.5:  # also once the ball is thrown
+            d = [self._spots[i].spot for i in others]
+            seen = how_open(spots, speeds, d, [self._speed(i) for i in others])
+            down, distance = (situation.down, situation.distance) if situation else (1, 10)
+            if (seconds or 0) < STEP:  # everybody is standing, so only the usual counts
+                seen.room[:], seen.loose[:], seen.deep[:], seen.still[:] = 3, 3, 5, False
+            chances = self.picker.chances(seen, shares, down, distance)
+            trust = np.array([self._trust(r, tracks, now, seconds or 0) for r in rows])
+            chances *= trust
+            chances /= chances.sum()
+            if self._thrown is not None:
+                sure = self._sure_of_throw()
+                lands = self._where_it_lands([self._order[r] for r in rows], tracks, trust)
+                chances = (1 - sure) * chances + sure * lands
+            full[rows] = chances
+            self._doubts = {self._order[r] for r, t in zip(rows, trust) if t < HIDDEN * 0.7}
+        elif seconds is not None and q is not None and self._paths.get(self._order[q]):
+            full[[*rows, q]] = self._who_runs(rows, q, now)
         else:
-            gaps = np.full(len(rows), 3.0)
-            if seconds is not None and seconds > 0.6 and others:
-                d = np.array([self._paths[i][-1][1] for i in others])
-                v = np.array([self._speed(i) for i in others])
-                gaps = np.array([routes.openness(a, b, d, v) for a, b in zip(spots, speeds)])
-            chances = routes.target_chances(self.learned, gaps, shares)
-        full = np.zeros(len(self._order))
-        full[rows] = chances
+            full[rows] = shares * (backs if backs.any() else 1)
+            full /= full.sum()
         blend = 1 - np.exp(-gone / (0.1 if self._thrown is not None else SETTLE))
         self._target = full if self._target is None else (1 - blend) * self._target + blend * full
 
-        self._choose(rows, passing, seconds)
+        self._choose(rows if passing >= 0.5 or q is None else [*rows, q])
         for r, guess, spot in zip(rows, guesses, spots):
             i = self._order[r]
             name, chance = guess.routes[0]
@@ -664,16 +692,16 @@ class PlayView:
             path = self._start[r] + guess.path
             if (seconds or 0) > 1.5 and spot[0] < 1 and np.hypot(*self._speed(i)) < 2:
                 name = routes.BLOCK  # still standing behind the line
-            running = i == self._chosen and passing < 0.5 and self._is_back(r)
+            running = i == self._chosen and passing < 0.5
             points = None if running else self._steady(i, path, now, ROUTE_BLUR)
             other = None
             if guess.other is not None and not running and not early:
                 line = self._others.setdefault(i, SteadyLine(STEP, ROUTE_BLUR))
                 other = line.update(now, self._start[r] + guess.other, spot)
                 other = self._drawn(other)
-            target = float(self._target[r] * passing)
+            target = float(self._target[r] * (passing if passing >= 0.5 else 1 - passing))
             if running:
-                name, target = "run", 1 - passing
+                name = "run"
                 points = self._steady(i, self._run_path(r, seconds, len(path)), now)
             said = self._said.setdefault(i, Held())
             shown.lines[i] = RouteLine(
@@ -681,11 +709,18 @@ class PlayView:
                 chance,
                 points,
                 said.update(now, target),
-                i == self._chosen,
+                i == self._chosen and i not in self._doubts,
                 [] if running else guess.routes,
                 other,
                 round(float(guess.path[:, 0].max())) if name in routes.CUTS_AT_CATCH else None,
             )
+            near = self.nearest_opponent(i) if i == self._chosen and not running else None
+            if seconds is not None and near:
+                shown.lines[i].room, shown.lines[i].deep = near[1], float(spot[0])
+        if q is not None and self._chosen == self._order[q] and self._chosen in tracks:
+            path = self._steady(self._chosen, self._run_path(q, seconds, 16), now)
+            keeps = float(self._target[q] * (1 - passing))
+            shown.lines[self._chosen] = RouteLine("run", 1.0, path, keeps, True)
         return shown
 
     def _cues(self, tracks, look: Look) -> dict[str, float]:
@@ -860,8 +895,11 @@ class PlayView:
             if i in self._order or t.group != self.color or t.hits < 6 or not path:
                 continue
             deep, across = path[-1][1]
+            if abs(across) < 7 and deep < 6 and self._crowd(i, tracks) >= 2:
+                continue  # a blocker in the pile, in a new box
             if 26 > abs(across) and (abs(across) > 7 or deep > 3) and deep < 45:
                 self._order.append(i)
+                self._guessed.add(i)
                 first = next((s for when, s in path if when >= self._snap), path[-1][1])
                 self._start = np.vstack([self._start, first])
                 self._last = np.vstack([self._last, path[-1][1]])
@@ -871,7 +909,16 @@ class PlayView:
                 if self._target is not None:
                     self._target = np.append(self._target, 0.0)
 
-    def _where_it_lands(self, ids: list[int], tracks) -> np.ndarray:
+    def _sure_of_throw(self) -> float:
+        """A brown speck that soon stops, or is never clear of the players, may be a sleeve."""
+        flight = self._ball.flight
+        if self._caught is not None:
+            return 1.0
+        sure = min(1.0, (flight[-1][0] - flight[0][0]) / SURE)
+        sure *= 1.0 if self._in_the_open >= 2 else 0.2
+        return 0.4 * sure if self._ball.landed else sure
+
+    def _where_it_lands(self, ids: list[int], tracks, trust) -> np.ndarray:
         """Compare the ball's arc with the receivers, in the picture."""
         flight = np.array(self._ball.flight)
         feet = self._camera.fixed([tracks[i].feet for i in ids])
@@ -882,9 +929,11 @@ class PlayView:
         now = np.array([self._last[self._order.index(i)] for i in ids])
         speeds = (self._ground.to_picture(ahead) - self._ground.to_picture(now)) / 0.3 / yard
         reach = np.linalg.norm(chest - flight[-1, 1:], axis=1) / yard
-        if flight[-1, 0] - flight[0, 0] > 0.35 and reach.min() < 1.2 and not self._ball.landed:
+        best = int(reach.argmin())
+        long = flight[-1, 0] - flight[0, 0] > 0.35 and self._in_the_open >= 2
+        if long and reach[best] < 1.2 and trust[best] >= HIDDEN and not self._ball.landed:
             self._ball.landed = True
-            self._caught = ids[int(reach.argmin())]
+            self._caught = ids[best]
         if self._caught in ids:
             return np.array([0.97 if i == self._caught else 0.03 / len(ids) for i in ids])
         spots = chest / yard - speeds * since
@@ -898,14 +947,42 @@ class PlayView:
         """Behind the line, and not a receiver who lined up a step back out wide."""
         return bool(self._start[r, 0] < -2 and abs(self._start[r, 1]) < 6)
 
-    def _choose(self, rows, passing, seconds) -> None:
-        """The likely target, or the likely runner when it looks like a run."""
-        score = self._target.copy()
-        if passing < 0.5:
-            backs = [r for r in rows if self._is_back(r)]
-            if backs:
-                score = np.zeros(len(score))
-                score[max(backs, key=lambda r: self._target[r])] = 1
+    def _who_runs(self, rows, q: int, now: float) -> np.ndarray:
+        """Chance each of these, and last the quarterback, has the ball on a run."""
+        times = np.arange(self._snap, max(now, self._snap + STEP), STEP)
+        paths = np.array([_sample(self._paths[self._order[r]], times) for r in (*rows, q)])
+        speeds = np.array([self._speed(self._order[r]) for r in (*rows, q)])
+        backs = np.array([self._is_back(r) for r in rows])
+        return runner_chances(paths[:-1], speeds[:-1], paths[-1], speeds[-1], backs)
+
+    def _trust(self, r: int, tracks, now: float, seconds: float) -> float:
+        """Lower when this may be somebody else: a box picked up later, one on top of another
+        player, or one in the middle of the blocking."""
+        i = self._order[r]
+        sure = HIDDEN if i in self._guessed or r in self._late else 1.0
+        if now - tracks[i].seen_at > 0.15:
+            sure *= 0.5
+        x1, y1, x2, y2 = tracks[i].box
+        for j, t in tracks.items():
+            wide = min(x2, t.box[2]) - max(x1, t.box[0])
+            tall = min(y2, t.box[3]) - max(y1, t.box[1])
+            if j != i and wide > 0 and tall > 0 and wide * tall > 0.6 * (x2 - x1) * (y2 - y1):
+                sure *= HIDDEN
+                break
+        here = self._spots[i].spot
+        if seconds > 0.8 and abs(here[1]) < 5 and -3 < here[0] < 4:
+            sure *= HIDDEN / 2 if self._crowd(i, tracks) >= 2 else 1.0
+        return sure
+
+    def _crowd(self, i: int, tracks) -> int:
+        """Players within two yards of this one."""
+        here = self._paths[i][-1][1]
+        others = [self._paths[j][-1][1] for j in tracks if j != i and self._paths.get(j)]
+        return sum(np.linalg.norm(there - here) < 2 for there in others)
+
+    def _choose(self, rows) -> None:
+        """Highlight the likeliest to get the ball, without jumping back and forth."""
+        score = self._target
         best = max(rows, key=lambda r: score[r])
         current = self._order.index(self._chosen) if self._chosen in self._order else None
         early = self._thrown is None and self._now - self._chosen_at < STAY
@@ -946,8 +1023,16 @@ class PlayView:
                 [(passer.feet[0], passer.box[1] + 0.3 * passer.height), passer.feet]
             )
         yard = float(self._ground.yard(foot[1]))
+        before = len(self._ball.flight)
         self._ball.update(frame, camera, now, yard, hands, now - self._snap > 0.5)
         flight = self._ball.flight
+        if not flight:
+            self._in_the_open = 0
+        for _, *spot in flight[before:] if before else flight[-1:]:
+            (x, y), *_ = camera.current([spot])
+            boxes = np.array([t.box for t in tracks.values()])
+            inside = (boxes[:, 0] < x) & (x < boxes[:, 2]) & (boxes[:, 1] < y) & (y < boxes[:, 3])
+            self._in_the_open += not inside.any()
         self._thrown = flight[0][0] if flight else None
         spots = [(*self._ground.to_picture(np.zeros(2))[0], False)]
         if flight:

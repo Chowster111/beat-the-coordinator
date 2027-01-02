@@ -156,11 +156,16 @@ class BoxLayer(QWidget):
                 self._route(painter, player, box)
             elif drawing and player.ends:
                 self._path(painter, player, box, color)
+            started = shown.phase == "live" and player.chosen
+            if started:
+                self._spotlight(painter, box)
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(color, 1.6))
             painter.drawRect(box)
             if player.chosen:
                 self._target_box(painter, box)
+            if started and player.why:
+                self._label(painter, player.why, box, TARGET, below=True)
             text, tint = self._words(player), TARGET if player.chosen else color
             label = self._label(painter, text, box, tint) if text else box
             if player.id == self.pinned or (
@@ -339,6 +344,21 @@ class BoxLayer(QWidget):
             painter.drawText(QPointF(rect.left() + 12, y), text)
             y += 19
 
+    @staticmethod
+    def _spotlight(painter: QPainter, box: QRectF) -> None:
+        """A glow around the player and a ring on the grass, so the eye goes there first."""
+        glow = QColor(TARGET)
+        glow.setAlpha(70)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(glow)
+        painter.drawRoundedRect(box.adjusted(-5, -5, 5, 5), 4, 4)
+        wide = max(box.width(), 0.5 * box.height())
+        glow.setAlpha(110)
+        painter.setBrush(glow)
+        painter.setPen(QPen(TARGET, 2.5))
+        feet = QPointF(box.center().x(), box.bottom())
+        painter.drawEllipse(feet, 1.1 * wide, 0.4 * wide)
+
     def _target_box(self, painter: QPainter, box: QRectF) -> None:
         """Corner brackets around the likely target, so it stands out without its color."""
         frame = box.adjusted(-5, -5, 5, 5)
@@ -370,13 +390,14 @@ class BoxLayer(QWidget):
         painter.setPen(QPen(faint, 1.8, Qt.SolidLine, Qt.RoundCap))
         painter.drawPolyline(points)
 
-    def _label(self, painter: QPainter, text: str, box: QRectF, color: QColor) -> QRectF:
+    def _label(self, painter, text: str, box: QRectF, color: QColor, below=False) -> QRectF:
         font = QFont(self.font().family())
         font.setPixelSize(12)
         font.setBold(True)
         painter.setFont(font)
         width = QFontMetricsF(font).horizontalAdvance(text) + 8
-        rect = QRectF(box.center().x() - width / 2, box.top() - 17, width, 15)
+        top = box.bottom() + 0.2 * box.height() if below else box.top() - 17
+        rect = QRectF(box.center().x() - width / 2, top, width, 15)
         painter.setPen(Qt.NoPen)
         painter.setBrush(color)
         painter.drawRect(rect)
