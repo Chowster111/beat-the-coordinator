@@ -1,5 +1,7 @@
 pandas
 pyarrow
 numpy
+scipy
 scikit-learn
 lightgbm
+fast-simplification

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Beat the coordinator, live</title>
+    <link rel="icon" href="data:," />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Archivo+Narrow:wght@600;700&family=Archivo:wght@400;500;600&display=swap"
+    />
+    <link rel="stylesheet" href="live.css" />
+  </head>
+  <body>
+    <main>
+      <section class="top band">
+        <div class="in">
+          <strong id="sc">Connecting…</strong><span id="st" role="status"></span>
+        </div>
+      </section>
+      <section class="band">
+        <div class="in">
+          <h1 id="sit">Beat the coordinator</h1>
+          <p class="s" id="ctx"></p>
+          <div id="hurt" hidden></div>
+          <div class="call">
+            <div class="p">Predicted call<b id="pc">Waiting</b><span id="pp"></span></div>
+            <div class="o">Optimal call<b id="oc">Waiting</b><span id="op"></span></div>
+          </div>
+          <p id="warn"></p>
+          <div class="two">
+            <div>
+              <h2>What it hears and sees</h2>
+              <div class="ctl">
+                <button id="share">Share the game</button
+                ><button id="camb">Use camera and mic</button><button id="stop" hidden>Stop</button>
+              </div>
+              <label><input type="checkbox" id="eyes" /> Read formations from the picture</label>
+              <p class="s">
+                Sends one frame per snap to the Claude API and bills your account.
+                <span id="cost"></span>
+              </p>
+              <video id="vid" muted playsinline hidden></video>
+              <p class="s" id="cap" role="status">
+                Share the browser tab showing the game, with its sound.
+              </p>
+              <form class="ctl" id="tf">
+                <input
+                  type="text"
+                  id="tx"
+                  aria-label="Type what you hear or see"
+                  placeholder="Phillips on St. Brown, shotgun"
+                /><button>Add</button>
+              </form>
+            </div>
+            <div>
+              <h2>Before the snap</h2>
+              <p class="s">Tap what you see. It clears after each play.</p>
+              <div class="k" id="cues"></div>
+              <ul class="hl" id="heard"></ul>
+              <label
+                >Hold the play feed back
+                <input type="number" id="delay" min="0" max="120" step="5" value="0" />
+                seconds</label
+              >
+              <p class="s">
+                Raise this if your stream runs behind and the app shows plays before you do.
+              </p>
+            </div>
+          </div>
+          <h2>Run the play</h2>
+          <p class="s">
+            Results are drawn from the 300 most similar real plays from 2022 to 2026. The movement
+            is an illustration, not tracked motion.
+          </p>
+          <div class="ctl" id="opts" role="group" aria-label="Call to simulate"></div>
+          <canvas id="fld" role="img" aria-label="Field with 22 players"></canvas>
+          <div class="ctl">
+            <button id="go">Run it</button
+            ><span
+              id="cams"
+              role="group"
+              aria-label="Camera"
+              style="display: flex; flex-wrap: wrap; gap: 4px"
+              ><button data-v="back" aria-pressed="true">Behind</button
+              ><button data-v="side">Sideline</button><button data-v="top">Above</button
+              ><button data-v="low">Field level</button></span
+            ><b id="simt" aria-live="polite"></b>
+          </div>
+          <div class="st" id="sims"></div>
+          <p id="bad"></p>
+          <h2>Who is on whom</h2>
+          <div class="ctl" id="cov" role="group" aria-label="Coverage">
+            <button data-m="man">Man</button><button data-m="zone">Zone</button><b id="best"></b>
+          </div>
+          <div class="scroll"><table id="gt"></table></div>
+          <h2>Every call</h2>
+          <div class="sheet" id="sheet"></div>
+        </div>
+      </section>
+      <section class="band line">
+        <div class="in">
+          <h2 id="ph">Players</h2>
+          <div class="two">
+            <div>
+              <h3>Who gets the ball through the air</h3>
+              <table id="rec"></table>
+            </div>
+            <div>
+              <h3>Who carries it</h3>
+              <table id="run"></table>
+              <h3 style="margin-top: 22px">Regulars missing</h3>
+              <p id="out"></p>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="band line">
+        <div class="in">
+          <h2>Calls so far</h2>
+          <p id="tally"></p>
+          <div class="scroll"><table id="log" class="log"></table></div>
+        </div>
+      </section>
+    </main>
+    <script src="three.min.js"></script>
+    <script src="players.js"></script>
+    <script src="field.js"></script>
+    <script src="live.js"></script>
+  </body>
+</html>

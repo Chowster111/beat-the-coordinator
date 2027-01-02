@@ -1,18 +1,66 @@
-"""Synthetic announcer over synthetic crowd noise, through the same path the page uses."""
-import sys,json,time,numpy as np;sys.path.insert(0,'app')
-import sherpa_onnx as so
-from listen import *
-L=json.load(open('app/lineups.json'))['teams'];N=Names([dict(n=z['n'],team=t,u=z['u'],g=z['g']) for t in('NYG','DET') for z in L[t]])
-S=["Third and one for Detroit. Goff in the shotgun, Gibbs to his left.","Eight in the box for the Giants, and they are showing zone coverage.","Phillips on Saint Brown out wide, man to man.","Andru Phillips lined up across from Jameson Williams.","LaPorta covered by Reese on the near side.","Amon-Ra Saint Brown is shaken up on the play.","Detroit goes no huddle, Goff under center."]
-rng=np.random.default_rng(0)
-def rs(x,r):n=int(len(x)*16000/r);return np.interp(np.arange(n)*r/16000,np.arange(len(x)),x)
-z=np.load('data/clips.npz');clip=[z[k] for k in z.files]
-want=[hear(s,N,'DET') for s in S]
-for db in(99,10,3):
-    out=[];ear=Ear(lambda t:out.append(t));x=np.concatenate([np.r_[k,np.zeros(11000)] for k in clip]);n=rng.standard_normal(len(x)+16000);f=np.fft.rfft(n);h=np.fft.rfftfreq(len(n),1/16000);f*=np.where(h<80,0,1/np.sqrt(np.maximum(h,80)));n=np.fft.irfft(f,len(n))[:len(x)]*(1+.4*np.sin(np.arange(len(x))/16000*1.3))
-    n*=np.sqrt(np.mean(np.concatenate(clip)**2)/np.mean(n**2))*10**(-db/20);y=(np.clip((x+n)*.7,-1,1)*32767).astype(np.int16);t=time.time()
-    for i in range(0,len(y),4096):ear.q.put(y[i:i+4096].tobytes())
-    ear.q.put(None)
-    while not ear.q.empty():time.sleep(.2)
-    time.sleep(2.5);got=[hear(o,N,'DET') for o in out];m=lambda R:(sorted({k for r in R for k in r[0].items()}),sorted({n for r in R for n in r[1]}),sorted({p for r in R for p in r[2]}),sorted({r[3] for r in R if r[3]}))
-    A,B=m(want),m(got);w=sum(map(len,A));g=sum(len(set(a)&set(b)) for a,b in zip(A,B));print('noise',db,'dB below: facts kept',g,'of',w,'| extra',sum(len(set(b)-set(a)) for a,b in zip(A,B)),'| audio',round(len(y)/16000),'s, took',round(time.time()-t,1),ear.err);print('  ',' / '.join(out))
+"""A synthetic announcer over crowd noise, through the same listener the app uses.
+
+Needs `python -m coordinator get-speech` and clips from tests/make_speech_clips.py.
+"""
+
+import sys
+import time
+
+import numpy as np
+
+sys.path.insert(0, ".")
+from coordinator.brain import Brain  # noqa: E402
+from coordinator.listen import SAMPLE_RATE, NameFinder, SpeechListener, hear  # noqa: E402
+from tests.make_speech_clips import SENTENCES  # noqa: E402
+
+names = NameFinder(Brain().rosters, ("NYG", "DET"))
+saved = np.load("data/clips.npz")
+clips = [saved[k] for k in saved.files]
+speech = np.concatenate([np.r_[clip, np.zeros(11000)] for clip in clips])
+
+
+def crowd(length: int, seed: int) -> np.ndarray:
+    """Noise with more low than high frequencies, swelling and fading."""
+    noise = np.random.default_rng(seed).standard_normal(length)
+    pitch = np.fft.rfftfreq(length, 1 / SAMPLE_RATE)
+    shape = np.where(pitch < 80, 0, 1 / np.sqrt(np.maximum(pitch, 80)))
+    noise = np.fft.irfft(np.fft.rfft(noise) * shape, length)
+    return noise * (1 + 0.4 * np.sin(np.arange(length) / SAMPLE_RATE * 1.3))
+
+
+def facts(sentences: list[str]) -> set:
+    out = set()
+    for sentence in sentences:
+        heard = hear(sentence, names, "DET")
+        out |= set(heard.cues.items()) | set(heard.injuries) | set(heard.pairs)
+        out |= {heard.coverage} - {None}
+    return out
+
+
+heard: list[str] = []
+listener = SpeechListener(heard.append)
+
+
+def listen(noise_db: float, seed: int) -> set:
+    """Facts heard with the crowd this many decibels quieter than the announcer."""
+    heard.clear()
+    noise = crowd(len(speech), seed)
+    level = np.sqrt(np.mean(np.concatenate(clips) ** 2) / np.mean(noise**2))
+    mix = (speech + noise * level * 10 ** (-noise_db / 20)) * 0.7
+    samples = (np.clip(mix, -1, 1) * 32767).astype(np.int16)
+    for i in range(0, len(samples), 4096):
+        listener.add(samples[i : i + 4096].tobytes())
+    listener.add(None)
+    time.sleep(0.5)
+    while not listener.idle:
+        time.sleep(0.1)
+    return facts(heard)
+
+
+wanted = facts(SENTENCES)
+for noise_db, seeds, least in ((99, 1, 10), (10, 3, 7), (3, 3, 5)):
+    results = [listen(noise_db, seed) for seed in range(seeds)]
+    kept = [len(got & wanted) for got in results]
+    wrong = sum(len(got - wanted) for got in results)
+    print(f"sound, crowd {noise_db} dB quieter: kept {kept} of {len(wanted)} facts, {wrong} wrong")
+    assert np.mean(kept) >= least and not listener.error
