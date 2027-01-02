@@ -23,7 +23,7 @@ One snap goes through these steps:
 2. `FreeWatcher` reads the score graphic and jersey close-ups on this computer. With `--reader claude` or `haiku`, `Watcher` sends one numbered frame to Claude and gets a `FormationReading`.
 3. Jersey numbers are matched to the roster, and names stay attached to each `Track`.
 4. `Game.observe` stores the cues, and `Brain.predict` makes a new `Prediction`.
-5. `PlayClock` reports “snap”. `PlayView` updates the routes, the coverage, the chance of a pass, the likeliest target and the ball's path while the play runs. The overlay hides its lines and keeps the boxes, names and the man or zone label.
+5. `PlayClock` reports “snap”. `PlayView` updates the routes, the coverage, the chance of a pass, the likeliest target and the ball's path while the play runs. The overlay hides its lines, highlights the likeliest target, and keeps the boxes, names and the man or zone label.
 6. `PlayClock` reports “over”. The free reader takes the result from the next down. Claude, if chosen, reads five frames and returns a `PlayReading`.
 
 ## Data structures
@@ -43,7 +43,7 @@ These are plain dataclasses in `models.py`, unless another file is named. They c
 | `HeldLook` (`game.py`) | A formation read before the feed caught up | offense, down, distance, cues, coverage, at |
 | `Track` (`track.py`) | One person followed across frames | id, box, trail, velocity, group, side, jersey, name, team, forecast |
 | `Forecast` (`motion.py`) | Where a player may go | path, likely, possible, speed |
-| `ShownPlayer` (`watch.py`) | What the overlay draws for a player | box, velocity, label, ends, spread, card, route, target, chosen |
+| `ShownPlayer` (`watch.py`) | What the overlay draws for a player | box, velocity, label, ends, spread, card, route, target, chosen, why |
 | `ScoreGraphic` (`local.py`) | What was read from the score graphic | teams, scores, down, distance, quarter, clock |
 | `Roles` (`routes.py`) | Who lines up where | quarterback, line, receivers, backs |
 | `RouteBook` (`routes.py`) | 90 versions of every route, each two straight legs and a cut | names, kinds, legs, paths, cut |
